@@ -172,7 +172,7 @@ char *Sys_GetClipboardData (void)
 		size_t allocsize;
 		allocsize = strlen(cliptext) + 1;
 		data = (char *)Z_Malloc (allocsize);
-		strlcpy (data, cliptext, allocsize);
+		memcpy(data, cliptext, allocsize);
 		SDL_free(cliptext);
 	}
 
@@ -192,7 +192,7 @@ char *Sys_GetClipboardData (void)
 				size_t allocsize;
 				allocsize = GlobalSize (hClipboardData) + 1;
 				data = (char *)Z_Malloc (allocsize);
-				strlcpy (data, cliptext, allocsize);
+				memcpy (data, cliptext, allocsize);
 				GlobalUnlock (hClipboardData);
 			}
 		}

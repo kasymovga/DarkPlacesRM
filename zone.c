@@ -580,7 +580,7 @@ char* Mem_strdup (mempool_t *pool, const char* s)
 		return NULL;
 	sz = strlen (s) + 1;
 	p = (char*)Mem_Alloc (pool, sz);
-	strlcpy (p, s, sz);
+	memcpy (p, s, sz);
 	return p;
 }
 
