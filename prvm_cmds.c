@@ -5723,6 +5723,22 @@ VM_buf_cvarlist
 ========================
 */
 
+#ifdef CONFIG_MENU
+typedef struct prvm_cvar_fuzzy_entry_s {
+	const char *name;
+	int score;
+} prvm_cvar_fuzzy_entry_t;
+
+static int prvm_cvar_fuzzy_cmp(const void *a, const void *b)
+{
+	const prvm_cvar_fuzzy_entry_t *ea = (const prvm_cvar_fuzzy_entry_t *)a;
+	const prvm_cvar_fuzzy_entry_t *eb = (const prvm_cvar_fuzzy_entry_t *)b;
+	if (eb->score != ea->score)
+		return eb->score - ea->score;
+	return strcmp(ea->name, eb->name);
+}
+#endif
+
 void VM_buf_cvarlist(prvm_prog_t *prog)
 {
 	cvar_t *cvar;
@@ -5765,6 +5781,68 @@ void VM_buf_cvarlist(prvm_prog_t *prog)
 
 	ispattern = partial && (strchr(partial, '*') || strchr(partial, '?'));
 	antiispattern = antipartial && (strchr(antipartial, '*') || strchr(antipartial, '?'));
+
+#ifdef CONFIG_MENU
+	if (prog == MVM_prog && cmd_fuzzy.integer && len && !ispattern)
+	{
+		prvm_cvar_fuzzy_entry_t *entries = NULL;
+		int total = 0, i;
+		qboolean alloc_failed = false;
+
+		Cvar_LockThreadMutex();
+		for (cvar = cvar_vars; cvar; cvar = cvar->next)
+			total++;
+
+		n = 0;
+		if (total > 0)
+		{
+			entries = (prvm_cvar_fuzzy_entry_t *)Mem_Alloc(tempmempool, total * sizeof(prvm_cvar_fuzzy_entry_t));
+			for (cvar = cvar_vars; cvar; cvar = cvar->next)
+			{
+				int s;
+				if (antilen && (antiispattern ? matchpattern_with_separator(cvar->name, antipartial, false, "", false) : !strncmp(antipartial, cvar->name, antilen)))
+					continue;
+				s = Fuzzy_Score(partial, cvar->name);
+				if (s > 0 && n < total)
+				{
+					entries[n].name = cvar->name;
+					entries[n].score = s;
+					n++;
+				}
+			}
+		}
+
+		if (n > 1)
+			qsort(entries, n, sizeof(prvm_cvar_fuzzy_entry_t), prvm_cvar_fuzzy_cmp);
+
+		stringbuffer->max_strings = stringbuffer->num_strings = n;
+		if (n > 0)
+		{
+			stringbuffer->strings = (char **)Mem_Alloc(prog->progs_mempool, sizeof(stringbuffer->strings[0]) * stringbuffer->max_strings);
+			if (stringbuffer->strings == NULL)
+			{
+				stringbuffer->max_strings = stringbuffer->num_strings = 0;
+				alloc_failed = true;
+			}
+			else
+			{
+				for (i = 0; i < n; i++)
+				{
+					alloclen = strlen(entries[i].name) + 1;
+					stringbuffer->strings[i] = (char *)Mem_Alloc(prog->progs_mempool, alloclen);
+					memcpy(stringbuffer->strings[i], entries[i].name, alloclen);
+				}
+			}
+		}
+		Cvar_UnlockThreadMutex();
+
+		if (entries)
+			Mem_Free(entries);
+		if (alloc_failed)
+			VM_Warning(prog, "VM_buf_cvarlist: can't allocate space for buffer in %s\n", prog->name);
+		return;
+	}
+#endif
 
 	n = 0;
 	for(cvar = cvar_vars; cvar; cvar = cvar->next)

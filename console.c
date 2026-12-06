@@ -3020,31 +3020,39 @@ void Con_CompleteCommandLine (void)
 					Cmd_CompleteAliasFuzzyPrint(s);
 				}
 
-				if (c)
-					cmd = *(list[0] = Cmd_CompleteFuzzyBuildList(s));
-				if (v)
-					cmd = *(list[1] = Cvar_CompleteFuzzyBuildList(s));
-				if (a)
-					cmd = *(list[2] = Cmd_CompleteAliasFuzzyBuildList(s));
-
-				if (c + v + a == 1 && cmd)
+				if (c + v + a == 1)
 				{
-					cmd_len = (int)strlen(cmd);
-					cmd_len = min(cmd_len, (int)sizeof(key_line) - 1 - pos);
-					key_linepos = pos;
-					memcpy(&key_line[key_linepos], cmd, cmd_len);
-					key_linepos += cmd_len;
-					if (key_linepos < (int)sizeof(key_line) - 1)
-						key_line[key_linepos++] = ' ';
-					if (s2[0])
-						strlcpy(&key_line[key_linepos], s2, sizeof(key_line) - key_linepos);
-					else
-						key_line[key_linepos] = 0;
-					return;
-				}
+					if (c)
+						cmd = *(list[0] = Cmd_CompleteFuzzyBuildList(s));
+					if (v)
+						cmd = *(list[1] = Cvar_CompleteFuzzyBuildList(s));
+					if (a)
+						cmd = *(list[2] = Cmd_CompleteAliasFuzzyBuildList(s));
 
-				if (s2[0])
+					if (cmd)
+					{
+						cmd_len = (int)strlen(cmd);
+						cmd_len = min(cmd_len, (int)sizeof(key_line) - 1 - pos);
+						key_linepos = pos;
+						memcpy(&key_line[key_linepos], cmd, cmd_len);
+						key_linepos += cmd_len;
+						if (key_linepos < (int)sizeof(key_line) - 1)
+							key_line[key_linepos++] = ' ';
+						if (s2[0])
+							strlcpy(&key_line[key_linepos], s2, sizeof(key_line) - key_linepos);
+						else
+							key_line[key_linepos] = 0;
+					}
+					else if (s2[0])
+						strlcpy(&key_line[key_linepos], s2, sizeof(key_line) - key_linepos);
+
+					for (i = 0; i < 3; i++)
+						if (list[i])
+							Mem_Free((void *)list[i]);
+				}
+				else if (s2[0])
 					strlcpy(&key_line[key_linepos], s2, sizeof(key_line) - key_linepos);
+
 				return;
 			}
 		}

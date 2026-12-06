@@ -1429,7 +1429,7 @@ int Fuzzy_Score(const char *pattern, const char *text)
 	ti = 0;
 	for (pi = 0; pi < plen; pi++)
 	{
-		char pch = tolower((unsigned char)pattern[pi]);
+		int pch = tolower((unsigned char)pattern[pi]);
 		qboolean found = false;
 		while (ti < tlen)
 		{
@@ -1554,29 +1554,34 @@ static void Cmd_List_f (void)
 
 	if (cmd_fuzzy.integer && len && !ispattern)
 	{
-		cmd_fuzzy_entry_t *entries;
+		cmd_fuzzy_entry_t *entries = NULL;
 		int total = 0, i;
 		for (cmd = cmd_functions; cmd; cmd = cmd->next)
 			total++;
 
-		entries = (cmd_fuzzy_entry_t *)Mem_Alloc(tempmempool, total * sizeof(cmd_fuzzy_entry_t));
 		count = 0;
-		for (cmd = cmd_functions; cmd; cmd = cmd->next)
+		if (total > 0)
 		{
-			int s = Fuzzy_Score(partial, cmd->name);
-			if (s > 0)
+			entries = (cmd_fuzzy_entry_t *)Mem_Alloc(tempmempool, total * sizeof(cmd_fuzzy_entry_t));
+			for (cmd = cmd_functions; cmd; cmd = cmd->next)
 			{
-				entries[count].name = cmd->name;
-				entries[count].description = cmd->description;
-				entries[count].score = s;
-				count++;
+				int s = Fuzzy_Score(partial, cmd->name);
+				if (s > 0 && count < total)
+				{
+					entries[count].name = cmd->name;
+					entries[count].description = cmd->description;
+					entries[count].score = s;
+					count++;
+				}
 			}
+			if (count > 1)
+				qsort(entries, count, sizeof(cmd_fuzzy_entry_t), cmd_fuzzy_cmp);
+
+			for (i = 0; i < count; i++)
+				Con_Printf("%s : %s\n", entries[i].name, entries[i].description);
+
+			Mem_Free(entries);
 		}
-		qsort(entries, count, sizeof(cmd_fuzzy_entry_t), cmd_fuzzy_cmp);
-
-		for (i = 0; i < count; i++)
-			Con_Printf("%s : %s\n", entries[i].name, entries[i].description);
-
 		Con_Printf("%i Command%s matching \"%s\"\n\n", count, (count > 1) ? "s" : "", partial);
 		return;
 	}
@@ -2129,6 +2134,7 @@ const char **Cmd_CompleteFuzzyBuildList (const char *partial)
 	for (i = 0; i < bpos; i++)
 		buf[i] = entries[i].name;
 	buf[bpos] = NULL;
+	Mem_Free(entries);
 
 	return buf;
 }
@@ -2163,6 +2169,7 @@ void Cmd_CompleteFuzzyCommandPrint (const char *partial)
 
 	if (bpos > max_print)
 		Con_Printf("... and %i more commands\n", bpos - max_print);
+	Mem_Free(entries);
 }
 
 typedef struct alias_fuzzy_entry_s {
@@ -2228,6 +2235,7 @@ const char **Cmd_CompleteAliasFuzzyBuildList (const char *partial)
 	for (i = 0; i < bpos; i++)
 		buf[i] = entries[i].name;
 	buf[bpos] = NULL;
+	Mem_Free(entries);
 
 	return buf;
 }
@@ -2262,6 +2270,7 @@ void Cmd_CompleteAliasFuzzyPrint (const char *partial)
 
 	if (bpos > max_print)
 		Con_Printf("... and %i more aliases\n", bpos - max_print);
+	Mem_Free(entries);
 }
 
 const char *Cmd_FindBestFuzzyMatch (const char *partial)

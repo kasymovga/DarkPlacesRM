@@ -402,6 +402,7 @@ const char **Cvar_CompleteFuzzyBuildList (const char *partial)
 	for (i = 0; i < bpos; i++)
 		buf[i] = entries[i].cvar->name;
 	buf[bpos] = NULL;
+	Mem_Free(entries);
 
 	return buf;
 }
@@ -435,11 +436,12 @@ void Cvar_CompleteFuzzyCvarPrint (const char *partial)
 	for (i = 0; i < bpos && i < max_print; i++)
 	{
 		const cvar_t *c = entries[i].cvar;
-		Con_Printf("^3%s^7 is \"%s\" [\"%s\"] %s\n", c->name, c->string, c->defstring, c->description);
+		Con_Printf("^3%s^7 is \"%s\" [\"%s\"] %s\n", c->name, ((c->flags & CVAR_PRIVATE) ? "********" : c->string), c->defstring, c->description);
 	}
 
 	if (bpos > max_print)
 		Con_Printf("... and %i more variables\n", bpos - max_print);
+	Mem_Free(entries);
 }
 
 const char *Cvar_FindBestFuzzyMatch (const char *partial)
@@ -1144,33 +1146,42 @@ void Cvar_List_f (void)
 
 	if (cmd_fuzzy.integer && len && !ispattern)
 	{
-		cvar_fuzzy_entry_t *entries;
+		cvar_fuzzy_entry_t *entries = NULL;
 		int total = 0, i;
 		if (cvar_mutex) Thread_LockMutex(cvar_mutex);
 		for (cvar = cvar_vars; cvar; cvar = cvar->next)
 			total++;
 
-		entries = (cvar_fuzzy_entry_t *)Mem_Alloc(tempmempool, total * sizeof(cvar_fuzzy_entry_t));
 		count = 0;
-		for (cvar = cvar_vars; cvar; cvar = cvar->next)
+		if (total > 0)
 		{
-			int s = Fuzzy_Score(partial, cvar->name);
-			if (s > 0)
+			entries = (cvar_fuzzy_entry_t *)Mem_Alloc(tempmempool, total * sizeof(cvar_fuzzy_entry_t));
+			for (cvar = cvar_vars; cvar; cvar = cvar->next)
 			{
-				entries[count].cvar = cvar;
-				entries[count].score = s;
-				count++;
+				int s = Fuzzy_Score(partial, cvar->name);
+				if (s > 0 && count < total)
+				{
+					entries[count].cvar = cvar;
+					entries[count].score = s;
+					count++;
+				}
 			}
 		}
 		if (cvar_mutex) Thread_UnlockMutex(cvar_mutex);
-		qsort(entries, count, sizeof(cvar_fuzzy_entry_t), cvar_fuzzy_cmp);
 
-		for (i = 0; i < count; i++)
+		if (entries)
 		{
-			const cvar_t *c = entries[i].cvar;
-			Con_Printf("%s is \"%s\" [\"%s\"] %s\n", c->name, ((c->flags & CVAR_PRIVATE) ? "********"/*hunter2*/ : c->string), c->defstring, c->description);
-		}
+			if (count > 1)
+				qsort(entries, count, sizeof(cvar_fuzzy_entry_t), cvar_fuzzy_cmp);
 
+			for (i = 0; i < count; i++)
+			{
+				const cvar_t *c = entries[i].cvar;
+				Con_Printf("%s is \"%s\" [\"%s\"] %s\n", c->name, ((c->flags & CVAR_PRIVATE) ? "********"/*hunter2*/ : c->string), c->defstring, c->description);
+			}
+
+			Mem_Free(entries);
+		}
 		Con_Printf("%i cvar%s matching \"%s\"\n", count, (count > 1) ? "s" : "", partial);
 		return;
 	}
