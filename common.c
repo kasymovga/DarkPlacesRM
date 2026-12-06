@@ -2145,7 +2145,7 @@ void InfoString_Print(char *buffer)
 /*	$OpenBSD: strlcpy.c,v 1.8 2003/06/17 21:56:24 millert Exp $	*/
 
 
-#ifndef HAVE_STRLCAT
+#ifndef DP_HAVE_STRLCPY
 size_t
 strlcat(char *dst, const char *src, size_t siz)
 {
@@ -2173,10 +2173,7 @@ strlcat(char *dst, const char *src, size_t siz)
 
 	return(dlen + (s - src));	/* count does not include NUL */
 }
-#endif  // #ifndef HAVE_STRLCAT
 
-
-#ifndef HAVE_STRLCPY
 size_t
 strlcpy(char *dst, const char *src, size_t siz)
 {
@@ -2203,7 +2200,7 @@ strlcpy(char *dst, const char *src, size_t siz)
 	return(s - src - 1);	/* count does not include NUL */
 }
 
-#endif  // #ifndef HAVE_STRLCPY
+#endif  // #ifndef DP_HAVE_STRLCPY
 
 void FindFraction(double val, int *num, int *denom, int denomMax)
 {
