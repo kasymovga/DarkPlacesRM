@@ -17,7 +17,11 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #undef WIN32_LEAN_AND_MEAN  //hush a warning, SDL.h redefines this
+#ifdef DP_SDL3
+#include <SDL3/SDL.h>
+#else
 #include <SDL.h>
+#endif
 #include <stdio.h>
 
 #include "quakedef.h"
@@ -27,11 +31,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #ifndef __IPHONEOS__
 #ifdef MACOSX
+static cvar_t apple_mouse_noaccel = {CVAR_SAVE, "apple_mouse_noaccel", "1", "disables mouse acceleration while DarkPlaces is active"};
+#ifndef DP_SDL3
 #include <Carbon/Carbon.h>
 #include <IOKit/hidsystem/IOHIDLib.h>
 #include <IOKit/hidsystem/IOHIDParameter.h>
 #include <IOKit/hidsystem/event_status_driver.h>
-static cvar_t apple_mouse_noaccel = {CVAR_SAVE, "apple_mouse_noaccel", "1", "disables mouse acceleration while DarkPlaces is active"};
 static qboolean vid_usingnoaccel;
 static double originalMouseSpeed = -1.0;
 static io_connect_t IN_GetIOHandle(void)
@@ -54,6 +59,7 @@ static io_connect_t IN_GetIOHandle(void)
 
 	return iohandle;
 }
+#endif
 #endif
 #endif
 
@@ -85,7 +91,11 @@ static int win_half_height = 50;
 static int video_bpp;
 static SDL_GLContext context;
 static SDL_Window *window;
+#ifdef DP_SDL3
+static SDL_WindowFlags window_flags;
+#else
 static int window_flags;
+#endif
 static cvar_t vid_sdl_use_scancodes = {CVAR_SAVE, "vid_sdl_use_scancodes", "1", "use SDL scancodes instead of keycodes"};
 static SDL_Surface *vid_softsurface;
 static vid_mode_t desktop_mode;
@@ -97,6 +107,20 @@ static vid_mode_t desktop_mode;
 
 #ifndef SDLK_PERCENT
 #define SDLK_PERCENT '%'
+#endif
+
+#ifdef DP_SDL3
+#define DP_KMOD_NUM SDL_KMOD_NUM
+#define DP_SDLK_QUOTEDBL SDLK_DBLAPOSTROPHE
+#define DP_SDLK_QUOTE SDLK_APOSTROPHE
+#define DP_SDLK_BACKQUOTE SDLK_GRAVE
+#define DP_SDLK_ALPHA(upper, lower) SDLK_##upper
+#else
+#define DP_KMOD_NUM KMOD_NUM
+#define DP_SDLK_QUOTEDBL SDLK_QUOTEDBL
+#define DP_SDLK_QUOTE SDLK_QUOTE
+#define DP_SDLK_BACKQUOTE SDLK_BACKQUOTE
+#define DP_SDLK_ALPHA(upper, lower) SDLK_##lower
 #endif
 
 static int MapKey( unsigned int sdlkey )
@@ -111,12 +135,12 @@ static int MapKey( unsigned int sdlkey )
 	case SDLK_TAB:                return K_TAB;
 	case SDLK_SPACE:              return K_SPACE;
 	case SDLK_EXCLAIM:            return '!';
-	case SDLK_QUOTEDBL:           return '"';
+	case DP_SDLK_QUOTEDBL:        return '"';
 	case SDLK_HASH:               return '#';
 	case SDLK_PERCENT:            return '%';
 	case SDLK_DOLLAR:             return '$';
 	case SDLK_AMPERSAND:          return '&';
-	case SDLK_QUOTE:              return '\'';
+	case DP_SDLK_QUOTE:           return '\'';
 	case SDLK_LEFTPAREN:          return '(';
 	case SDLK_RIGHTPAREN:         return ')';
 	case SDLK_ASTERISK:           return '*';
@@ -147,33 +171,33 @@ static int MapKey( unsigned int sdlkey )
 	case SDLK_RIGHTBRACKET:       return ']';
 	case SDLK_CARET:              return '^';
 	case SDLK_UNDERSCORE:         return '_';
-	case SDLK_BACKQUOTE:          return '`';
-	case SDLK_a:                  return 'a';
-	case SDLK_b:                  return 'b';
-	case SDLK_c:                  return 'c';
-	case SDLK_d:                  return 'd';
-	case SDLK_e:                  return 'e';
-	case SDLK_f:                  return 'f';
-	case SDLK_g:                  return 'g';
-	case SDLK_h:                  return 'h';
-	case SDLK_i:                  return 'i';
-	case SDLK_j:                  return 'j';
-	case SDLK_k:                  return 'k';
-	case SDLK_l:                  return 'l';
-	case SDLK_m:                  return 'm';
-	case SDLK_n:                  return 'n';
-	case SDLK_o:                  return 'o';
-	case SDLK_p:                  return 'p';
-	case SDLK_q:                  return 'q';
-	case SDLK_r:                  return 'r';
-	case SDLK_s:                  return 's';
-	case SDLK_t:                  return 't';
-	case SDLK_u:                  return 'u';
-	case SDLK_v:                  return 'v';
-	case SDLK_w:                  return 'w';
-	case SDLK_x:                  return 'x';
-	case SDLK_y:                  return 'y';
-	case SDLK_z:                  return 'z';
+	case DP_SDLK_BACKQUOTE:       return '`';
+	case DP_SDLK_ALPHA(A, a):     return 'a';
+	case DP_SDLK_ALPHA(B, b):     return 'b';
+	case DP_SDLK_ALPHA(C, c):     return 'c';
+	case DP_SDLK_ALPHA(D, d):     return 'd';
+	case DP_SDLK_ALPHA(E, e):     return 'e';
+	case DP_SDLK_ALPHA(F, f):     return 'f';
+	case DP_SDLK_ALPHA(G, g):     return 'g';
+	case DP_SDLK_ALPHA(H, h):     return 'h';
+	case DP_SDLK_ALPHA(I, i):     return 'i';
+	case DP_SDLK_ALPHA(J, j):     return 'j';
+	case DP_SDLK_ALPHA(K, k):     return 'k';
+	case DP_SDLK_ALPHA(L, l):     return 'l';
+	case DP_SDLK_ALPHA(M, m):     return 'm';
+	case DP_SDLK_ALPHA(N, n):     return 'n';
+	case DP_SDLK_ALPHA(O, o):     return 'o';
+	case DP_SDLK_ALPHA(P, p):     return 'p';
+	case DP_SDLK_ALPHA(Q, q):     return 'q';
+	case DP_SDLK_ALPHA(R, r):     return 'r';
+	case DP_SDLK_ALPHA(S, s):     return 's';
+	case DP_SDLK_ALPHA(T, t):     return 't';
+	case DP_SDLK_ALPHA(U, u):     return 'u';
+	case DP_SDLK_ALPHA(V, v):     return 'v';
+	case DP_SDLK_ALPHA(W, w):     return 'w';
+	case DP_SDLK_ALPHA(X, x):     return 'x';
+	case DP_SDLK_ALPHA(Y, y):     return 'y';
+	case DP_SDLK_ALPHA(Z, z):     return 'z';
 	case SDLK_CAPSLOCK:           return K_CAPSLOCK;
 	case SDLK_F1:                 return K_F1;
 	case SDLK_F2:                 return K_F2;
@@ -214,17 +238,17 @@ static int MapKey( unsigned int sdlkey )
 	case SDLK_KP_MINUS:           return K_KP_MINUS;
 	case SDLK_KP_PLUS:            return K_KP_PLUS;
 	case SDLK_KP_ENTER:           return K_KP_ENTER;
-	case SDLK_KP_1:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_1 : K_END);
-	case SDLK_KP_2:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_2 : K_DOWNARROW);
-	case SDLK_KP_3:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_3 : K_PGDN);
-	case SDLK_KP_4:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_4 : K_LEFTARROW);
+	case SDLK_KP_1:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_1 : K_END);
+	case SDLK_KP_2:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_2 : K_DOWNARROW);
+	case SDLK_KP_3:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_3 : K_PGDN);
+	case SDLK_KP_4:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_4 : K_LEFTARROW);
 	case SDLK_KP_5:               return K_KP_5;
-	case SDLK_KP_6:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_6 : K_RIGHTARROW);
-	case SDLK_KP_7:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_7 : K_HOME);
-	case SDLK_KP_8:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_8 : K_UPARROW);
-	case SDLK_KP_9:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_9 : K_PGUP);
-	case SDLK_KP_0:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_0 : K_INS);
-	case SDLK_KP_PERIOD:          return ((SDL_GetModState() & KMOD_NUM) ? K_KP_PERIOD : K_DEL);
+	case SDLK_KP_6:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_6 : K_RIGHTARROW);
+	case SDLK_KP_7:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_7 : K_HOME);
+	case SDLK_KP_8:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_8 : K_UPARROW);
+	case SDLK_KP_9:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_9 : K_PGUP);
+	case SDLK_KP_0:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_0 : K_INS);
+	case SDLK_KP_PERIOD:          return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_PERIOD : K_DEL);
 //	case SDLK_APPLICATION:        return K_APPLICATION;
 //	case SDLK_POWER:              return K_POWER;
 	case SDLK_KP_EQUALS:          return K_KP_EQUALS;
@@ -445,17 +469,17 @@ static int MapScancode( unsigned int sdlscancode )
 	case SDL_SCANCODE_KP_MINUS:           return K_KP_MINUS;
 	case SDL_SCANCODE_KP_PLUS:            return K_KP_PLUS;
 	case SDL_SCANCODE_KP_ENTER:           return K_KP_ENTER;
-	case SDL_SCANCODE_KP_1:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_1 : K_END);
-	case SDL_SCANCODE_KP_2:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_2 : K_DOWNARROW);
-	case SDL_SCANCODE_KP_3:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_3 : K_PGDN);
-	case SDL_SCANCODE_KP_4:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_4 : K_LEFTARROW);
+	case SDL_SCANCODE_KP_1:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_1 : K_END);
+	case SDL_SCANCODE_KP_2:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_2 : K_DOWNARROW);
+	case SDL_SCANCODE_KP_3:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_3 : K_PGDN);
+	case SDL_SCANCODE_KP_4:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_4 : K_LEFTARROW);
 	case SDL_SCANCODE_KP_5:               return K_KP_5;
-	case SDL_SCANCODE_KP_6:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_6 : K_RIGHTARROW);
-	case SDL_SCANCODE_KP_7:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_7 : K_HOME);
-	case SDL_SCANCODE_KP_8:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_8 : K_UPARROW);
-	case SDL_SCANCODE_KP_9:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_9 : K_PGUP);
-	case SDL_SCANCODE_KP_0:               return ((SDL_GetModState() & KMOD_NUM) ? K_KP_0 : K_INS);
-	case SDL_SCANCODE_KP_PERIOD:          return ((SDL_GetModState() & KMOD_NUM) ? K_KP_PERIOD : K_DEL);
+	case SDL_SCANCODE_KP_6:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_6 : K_RIGHTARROW);
+	case SDL_SCANCODE_KP_7:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_7 : K_HOME);
+	case SDL_SCANCODE_KP_8:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_8 : K_UPARROW);
+	case SDL_SCANCODE_KP_9:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_9 : K_PGUP);
+	case SDL_SCANCODE_KP_0:               return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_0 : K_INS);
+	case SDL_SCANCODE_KP_PERIOD:          return ((SDL_GetModState() & DP_KMOD_NUM) ? K_KP_PERIOD : K_DEL);
 //	case SDL_SCANCODE_APPLICATION:        return K_APPLICATION;
 //	case SDL_SCANCODE_POWER:              return K_POWER;
 	case SDL_SCANCODE_KP_EQUALS:          return K_KP_EQUALS;
@@ -586,7 +610,11 @@ static int MapScancode( unsigned int sdlscancode )
 
 qboolean VID_HasScreenKeyboardSupport(void)
 {
+#ifdef DP_SDL3
+	return SDL_HasScreenKeyboardSupport() != false;
+#else
 	return SDL_HasScreenKeyboardSupport() != SDL_FALSE;
+#endif
 }
 
 void VID_ShowKeyboard(qboolean show)
@@ -594,6 +622,20 @@ void VID_ShowKeyboard(qboolean show)
 	if (!SDL_HasScreenKeyboardSupport())
 		return;
 
+#ifdef DP_SDL3
+	if (!window)
+		return;
+	if (show)
+	{
+		if (!SDL_TextInputActive(window))
+			SDL_StartTextInput(window);
+	}
+	else
+	{
+		if (SDL_TextInputActive(window))
+			SDL_StopTextInput(window);
+	}
+#else
 	if (show)
 	{
 		if (!SDL_IsTextInputActive())
@@ -604,16 +646,21 @@ void VID_ShowKeyboard(qboolean show)
 		if (SDL_IsTextInputActive())
 			SDL_StopTextInput();
 	}
+#endif
 }
 
 qboolean VID_ShowingKeyboard(void)
 {
+#ifdef DP_SDL3
+	return window ? (SDL_TextInputActive(window) != false) : false;
+#else
 	return SDL_IsTextInputActive() != 0;
+#endif
 }
 
 void VID_SetMouse(qboolean fullscreengrab, qboolean relative, qboolean hidecursor)
 {
-#ifdef MACOSX
+#if defined(MACOSX) && !defined(DP_SDL3)
 	if(relative)
 		if(vid_usingmouse && (vid_usingnoaccel != !!apple_mouse_noaccel.integer))
 			VID_SetMouse(false, false, false); // ungrab first!
@@ -622,6 +669,17 @@ void VID_SetMouse(qboolean fullscreengrab, qboolean relative, qboolean hidecurso
 	{
 		vid_usingmouse = relative;
 		cl_ignoremousemoves = 2;
+#ifdef DP_SDL3
+#ifdef MACOSX
+		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, apple_mouse_noaccel.integer ? "0" : "1");
+#endif
+#ifdef SDL_MOUSE_RELATIVE_DOES_NOT_SUCK
+		vid_usingmouse_relativeworks = window ? SDL_SetWindowRelativeMouseMode(window, relative != false) : false;
+		Con_DPrintf("VID_SetMouse(%i, %i, %i) relativeworks = %i\n", (int)fullscreengrab, (int)relative, (int)hidecursor, (int)vid_usingmouse_relativeworks);
+#else
+		vid_usingmouse_relativeworks = false;
+#endif
+#else
 #ifdef SDL_MOUSE_RELATIVE_DOES_NOT_SUCK
 		vid_usingmouse_relativeworks = SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE) == 0;
         Con_DPrintf("VID_SetMouse(%i, %i, %i) relativeworks = %i\n", (int)fullscreengrab, (int)relative, (int)hidecursor, (int)vid_usingmouse_relativeworks);
@@ -680,11 +738,19 @@ void VID_SetMouse(qboolean fullscreengrab, qboolean relative, qboolean hidecurso
 			}
 		}
 #endif
+#endif
 	}
 	if (vid_usinghidecursor != hidecursor)
 	{
 		vid_usinghidecursor = hidecursor;
+#ifdef DP_SDL3
+		if (hidecursor)
+			SDL_HideCursor();
+		else
+			SDL_ShowCursor();
+#else
 		SDL_ShowCursor( hidecursor ? SDL_DISABLE : SDL_ENABLE);
+#endif
 	}
 }
 
@@ -698,12 +764,21 @@ void VID_BuildJoyState(vid_joystate_t *joystate)
 		int j;
 		int numaxes;
 		int numbuttons;
+#ifdef DP_SDL3
+		numaxes = SDL_GetNumJoystickAxes(joy);
+		for (j = 0;j < numaxes;j++)
+			joystate->axis[j] = SDL_GetJoystickAxis(joy, j) * (1.0f / 32767.0f);
+		numbuttons = SDL_GetNumJoystickButtons(joy);
+		for (j = 0;j < numbuttons;j++)
+			joystate->button[j] = SDL_GetJoystickButton(joy, j);
+#else
 		numaxes = SDL_JoystickNumAxes(joy);
 		for (j = 0;j < numaxes;j++)
 			joystate->axis[j] = SDL_JoystickGetAxis(joy, j) * (1.0f / 32767.0f);
 		numbuttons = SDL_JoystickNumButtons(joy);
 		for (j = 0;j < numbuttons;j++)
 			joystate->button[j] = SDL_JoystickGetButton(joy, j);
+#endif
 	}
 
 	VID_Shared_BuildJoyState_Finish(joystate);
@@ -714,9 +789,15 @@ void VID_BuildJoyState(vid_joystate_t *joystate)
 ////
 static qboolean IN_Move_TouchScreen_Quake(void)
 {
+#ifdef DP_SDL3
+	float fx, fy;
+	int st = (int)SDL_GetMouseState(&fx, &fy);
+	return VID_TouchscreenInMove((int)fx, (int)fy, st);
+#else
 	int x, y, st;
 	st = SDL_GetMouseState(&x, &y);
 	return VID_TouchscreenInMove(x, y, st);
+#endif
 }
 
 void IN_Move( void )
@@ -725,7 +806,11 @@ void IN_Move( void )
 	static int stuck = 0;
 	static keydest_t oldkeydest;
 	static qboolean oldshowkeyboard;
+#ifdef DP_SDL3
+	float fx, fy;
+#else
 	int x, y;
+#endif
 	vid_joystate_t joystate;
 	keydest_t keydest = (key_consoleactive & KEY_CONSOLEACTIVE_USER) ? key_console : key_dest;
 
@@ -754,11 +839,26 @@ void IN_Move( void )
 				// we need 2 frames to initialize the center position
 				if(!stuck)
 				{
+#ifdef DP_SDL3
+					SDL_WarpMouseInWindow(window, (float)win_half_width, (float)win_half_height);
+					SDL_GetMouseState(&fx, &fy);
+					SDL_GetRelativeMouseState(&fx, &fy);
+#else
 					SDL_WarpMouseInWindow(window, win_half_width, win_half_height);
 					SDL_GetMouseState(&x, &y);
 					SDL_GetRelativeMouseState(&x, &y);
+#endif
 					++stuck;
 				} else {
+#ifdef DP_SDL3
+					SDL_GetRelativeMouseState(&fx, &fy);
+					in_mouse_x = fx + old_x;
+					in_mouse_y = fy + old_y;
+					SDL_GetMouseState(&fx, &fy);
+					old_x = (int)fx - win_half_width;
+					old_y = (int)fy - win_half_height;
+					SDL_WarpMouseInWindow(window, (float)win_half_width, (float)win_half_height);
+#else
 					SDL_GetRelativeMouseState(&x, &y);
 					in_mouse_x = x + old_x;
 					in_mouse_y = y + old_y;
@@ -766,18 +866,31 @@ void IN_Move( void )
 					old_x = x - win_half_width;
 					old_y = y - win_half_height;
 					SDL_WarpMouseInWindow(window, win_half_width, win_half_height);
+#endif
 				}
 			} else {
+#ifdef DP_SDL3
+				SDL_GetRelativeMouseState(&fx, &fy);
+				in_mouse_x = fx;
+				in_mouse_y = fy;
+#else
 				SDL_GetRelativeMouseState( &x, &y );
 				in_mouse_x = x;
 				in_mouse_y = y;
+#endif
 			}
 		}
 
 		if (!vid_touchscreen.integer) {
+#ifdef DP_SDL3
+			SDL_GetMouseState(&fx, &fy);
+			in_windowmouse_x = fx;
+			in_windowmouse_y = fy;
+#else
 			SDL_GetMouseState(&x, &y);
 			in_windowmouse_x = x;
 			in_windowmouse_y = y;
+#endif
 		}
 	}
 
@@ -832,7 +945,7 @@ static keynum_t buttonremap[] =
 
 //#define DEBUGSDLEVENTS
 
-// SDL2
+// SDL2 / SDL3
 void Sys_SendKeyEvents( void )
 {
 	static qboolean sound_active = true;
@@ -847,6 +960,259 @@ void Sys_SendKeyEvents( void )
 
 	while( SDL_PollEvent( &event ) )
 		loop_start:
+#ifdef DP_SDL3
+		switch( event.type ) {
+			case SDL_EVENT_QUIT:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("SDL_Event: SDL_EVENT_QUIT\n");
+#endif
+				Sys_Quit(0);
+				break;
+			case SDL_EVENT_KEY_DOWN:
+			case SDL_EVENT_KEY_UP:
+				skipbinds = event.key.repeat;
+#ifdef DEBUGSDLEVENTS
+				if (event.type == SDL_EVENT_KEY_DOWN)
+					Con_DPrintf("SDL_Event: SDL_EVENT_KEY_DOWN %i\n", event.key.key);
+				else
+					Con_DPrintf("SDL_Event: SDL_EVENT_KEY_UP %i\n", event.key.key);
+#endif
+				if (vid_sdl_use_scancodes.integer)
+					keycode = MapScancode(event.key.scancode);
+				else
+					keycode = MapKey(event.key.key);
+
+				isdown = (event.key.down != false);
+				unicode = 0;
+				if(isdown)
+				{
+					if(SDL_PollEvent(&event))
+					{
+						if(event.type == SDL_EVENT_TEXT_INPUT)
+						{
+							// combine key code from SDL_EVENT_KEY_DOWN event and character
+							// from SDL_EVENT_TEXT_INPUT event in a single Key_Event call
+#ifdef DEBUGSDLEVENTS
+							Con_DPrintf("SDL_Event: SDL_EVENT_TEXT_INPUT - text: %s\n", event.text.text);
+#endif
+							unicode = u8_getchar_utf8_enabled(event.text.text + (int)u8_bytelen(event.text.text, 0), NULL);
+						}
+						else
+						{
+							if (!VID_JoyBlockEmulatedKeys(keycode))
+								Key_Event(keycode, 0, isdown, skipbinds);
+
+							goto loop_start;
+						}
+					}
+				}
+				if (!VID_JoyBlockEmulatedKeys(keycode))
+					Key_Event(keycode, unicode, isdown, skipbinds);
+				break;
+			case SDL_EVENT_MOUSE_BUTTON_DOWN:
+#ifdef __EMSCRIPTEN__
+				{
+					SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+					if (!(flags & SDL_WINDOW_FULLSCREEN)) {
+						Con_Printf("Restore fullscreen...\n");
+						SDL_SetWindowFullscreen(window, true);
+					}
+				}
+#endif
+			case SDL_EVENT_MOUSE_BUTTON_UP:
+#ifdef DEBUGSDLEVENTS
+				if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+					Con_DPrintf("SDL_Event: SDL_EVENT_MOUSE_BUTTON_DOWN\n");
+				else
+					Con_DPrintf("SDL_Event: SDL_EVENT_MOUSE_BUTTON_UP\n");
+#endif
+				if (!(vid_touchscreen_mouse.integer && vid_touchscreen.integer && vid_touchscreen_active.integer) && event.button.button > 0 && event.button.button <= ARRAY_SIZE(buttonremap))
+					Key_Event( buttonremap[event.button.button - 1], 0, event.button.down != false, false );
+				vid_touchscreen_visible = vid_touchscreen_mouse.integer;
+				break;
+			case SDL_EVENT_MOUSE_WHEEL:
+				// TODO support wheel x direction.
+				i = (int)event.wheel.y;
+				while (i > 0) {
+					--i;
+					Key_Event( K_MWHEELUP, 0, true, false );
+					Key_Event( K_MWHEELUP, 0, false, false );
+				}
+				while (i < 0) {
+					++i;
+					Key_Event( K_MWHEELDOWN, 0, true, false );
+					Key_Event( K_MWHEELDOWN, 0, false, false );
+				}
+				break;
+			case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+			case SDL_EVENT_JOYSTICK_BUTTON_UP:
+			case SDL_EVENT_JOYSTICK_AXIS_MOTION:
+			case SDL_EVENT_JOYSTICK_BALL_MOTION:
+			case SDL_EVENT_JOYSTICK_HAT_MOTION:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("SDL_Event: SDL_EVENT_JOYSTICK_*\n");
+#endif
+				break;
+			case SDL_EVENT_WINDOW_SHOWN:
+				if (window && event.window.windowID == SDL_GetWindowID(window))
+				{
+					vid_hidden = false;
+					Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_SHOWN\n");
+				}
+				break;
+			case SDL_EVENT_WINDOW_HIDDEN:
+				if (window && event.window.windowID == SDL_GetWindowID(window))
+				{
+					vid_hidden = true;
+					Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_HIDDEN\n");
+				}
+				break;
+			case SDL_EVENT_WINDOW_EXPOSED:
+				Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_EXPOSED\n");
+				break;
+			case SDL_EVENT_WINDOW_MOVED:
+				Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_MOVED\n");
+				break;
+			case SDL_EVENT_WINDOW_RESIZED:
+				if (window && event.window.windowID == SDL_GetWindowID(window))
+				{
+					Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_RESIZED\n");
+					if(vid_resizable.integer < 2)
+					{
+						vid.width = event.window.data1;
+						vid.height = event.window.data2;
+						win_half_width = vid.width >> 1;
+						win_half_height = vid.height >> 1;
+						if (vid_softsurface)
+						{
+							SDL_DestroySurface(vid_softsurface);
+							vid_softsurface = SDL_CreateSurface(vid.width, vid.height, SDL_PIXELFORMAT_ARGB8888);
+							SDL_SetSurfaceBlendMode(vid_softsurface, SDL_BLENDMODE_NONE);
+							vid.softpixels = (unsigned int *)vid_softsurface->pixels;
+							if (vid.softdepthpixels)
+								free(vid.softdepthpixels);
+							vid.softdepthpixels = (unsigned int*)calloc(1, vid.width * vid.height * 4);
+						}
+#ifdef SDL_R_RESTART
+						if(!sdl_needs_restart)
+						{
+							Cbuf_AddText("\nr_restart\n");
+							sdl_needs_restart = true;
+						}
+#endif
+					}
+				}
+				break;
+			case SDL_EVENT_WINDOW_MINIMIZED:
+				Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_MINIMIZED\n");
+				break;
+			case SDL_EVENT_WINDOW_MAXIMIZED:
+				Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_MAXIMIZED\n");
+				break;
+			case SDL_EVENT_WINDOW_RESTORED:
+				Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_RESTORED\n");
+				break;
+			case SDL_EVENT_WINDOW_MOUSE_ENTER:
+				Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_MOUSE_ENTER\n");
+				break;
+			case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+				Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_MOUSE_LEAVE\n");
+				break;
+			case SDL_EVENT_WINDOW_FOCUS_GAINED:
+				if (window && event.window.windowID == SDL_GetWindowID(window))
+				{
+					Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_FOCUS_GAINED\n");
+					vid_hasfocus = true;
+					vid_hidden = false;
+				}
+				break;
+			case SDL_EVENT_WINDOW_FOCUS_LOST:
+				if (window && event.window.windowID == SDL_GetWindowID(window))
+				{
+					Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_FOCUS_LOST\n");
+					vid_hasfocus = false;
+				}
+				break;
+			case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+				if (window && event.window.windowID == SDL_GetWindowID(window))
+				{
+					Con_DPrintf("SDL_Event: SDL_EVENT_WINDOW_CLOSE_REQUESTED\n");
+					Sys_Quit(0);
+				}
+				break;
+			case SDL_EVENT_TEXT_EDITING:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("SDL_Event: SDL_EVENT_TEXT_EDITING - composition = %s, cursor = %d, selection length = %d\n", event.edit.text, event.edit.start, event.edit.length);
+#endif
+				break;
+			case SDL_EVENT_TEXT_INPUT:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("SDL_Event: SDL_EVENT_TEXT_INPUT - text: %s\n", event.text.text);
+#endif
+				unicode = u8_getchar_utf8_enabled(event.text.text + (int)u8_bytelen(event.text.text, 0), NULL);
+				Key_Event(K_TEXT, unicode, true, false);
+				Key_Event(K_TEXT, unicode, false, false);
+				break;
+			case SDL_EVENT_MOUSE_MOTION:
+				break;
+			case SDL_EVENT_FINGER_DOWN:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("SDL_EVENT_FINGER_DOWN for finger %i\n", (int)event.tfinger.fingerID);
+#endif
+				for (i = 0;i < MAXFINGERS-1;i++)
+				{
+					if (!multitouch[i].state)
+					{
+						multitouch[i].area_id = -1;
+						multitouch[i].state = event.tfinger.fingerID + 1;
+						multitouch[i].start_x = multitouch[i].x = event.tfinger.x;
+						multitouch[i].start_y = multitouch[i].y = event.tfinger.y;
+						break;
+					}
+				}
+				if (i == MAXFINGERS-1)
+					Con_DPrintf("Too many fingers at once!\n");
+				vid_touchscreen_visible = 1;
+				break;
+			case SDL_EVENT_FINGER_UP:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("SDL_EVENT_FINGER_UP for finger %i\n", (int)event.tfinger.fingerID);
+#endif
+				for (i = 0;i < MAXFINGERS-1;i++)
+				{
+					if (multitouch[i].state == (int)(event.tfinger.fingerID + 1))
+					{
+						multitouch[i].area_id = -1;
+						multitouch[i].state = 0;
+						break;
+					}
+				}
+				if (i == MAXFINGERS-1)
+					Con_DPrintf("No SDL_EVENT_FINGER_DOWN event matches this SDL_EVENT_FINGER_UP event\n");
+				break;
+			case SDL_EVENT_FINGER_MOTION:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("SDL_EVENT_FINGER_MOTION for finger %i\n", (int)event.tfinger.fingerID);
+#endif
+				for (i = 0;i < MAXFINGERS-1;i++)
+				{
+					if (multitouch[i].state == (int)(event.tfinger.fingerID + 1))
+					{
+						multitouch[i].x = event.tfinger.x;
+						multitouch[i].y = event.tfinger.y;
+						break;
+					}
+				}
+				if (i == MAXFINGERS-1)
+					Con_DPrintf("No SDL_EVENT_FINGER_DOWN event matches this SDL_EVENT_FINGER_MOTION event\n");
+				break;
+			default:
+#ifdef DEBUGSDLEVENTS
+				Con_DPrintf("Received unrecognized SDL_Event type 0x%x\n", event.type);
+#endif
+				break;
+		}
+#else
 		switch( event.type ) {
 			case SDL_QUIT:
 #ifdef DEBUGSDLEVENTS
@@ -1093,6 +1459,7 @@ void Sys_SendKeyEvents( void )
 #endif
 				break;
 		}
+#endif
 
 	// enable/disable sound on focus gain/loss
 	if ((!vid_hidden && vid_activewindow) || !snd_mutewhenidle.integer)
@@ -1121,6 +1488,8 @@ void Sys_SendKeyEvents( void )
 #ifndef qglClear
 #ifdef __IPHONEOS__
 #include <OpenGLES/ES2/gl.h>
+#elif defined(DP_SDL3)
+#include <SDL3/SDL_opengles.h>
 #else
 #include <SDL_opengles.h>
 #endif
@@ -1701,7 +2070,11 @@ static void GLES_Init(void)
 void *GL_GetProcAddress(const char *name)
 {
 	void *p = NULL;
+#ifdef DP_SDL3
+	p = (void *)SDL_GL_GetProcAddress(name);
+#else
 	p = SDL_GL_GetProcAddress(name);
+#endif
 	return p;
 }
 
@@ -1720,10 +2093,17 @@ void VID_Init (void)
 	R_RegisterModule("SDL", sdl_start, sdl_shutdown, sdl_newmap, NULL, NULL);
 #endif
 	Cvar_RegisterVariable(&vid_sdl_use_scancodes);
+#ifdef DP_SDL3
+	if (!SDL_Init(SDL_INIT_VIDEO))
+		Sys_Error ("Failed to init SDL3 video subsystem: %s", SDL_GetError());
+	if (!SDL_InitSubSystem(SDL_INIT_JOYSTICK))
+		Con_Printf("Failed to init SDL3 joystick subsystem: %s\n", SDL_GetError());
+#else
 	if (SDL_Init(SDL_INIT_VIDEO) < 0)
 		Sys_Error ("Failed to init SDL video subsystem: %s", SDL_GetError());
 	if (SDL_InitSubSystem(SDL_INIT_JOYSTICK) < 0)
 		Con_Printf("Failed to init SDL joystick subsystem: %s\n", SDL_GetError());
+#endif
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 	vid_isfullscreen = false;
 }
@@ -1732,16 +2112,23 @@ static int vid_sdljoystickindex = -1;
 void VID_EnableJoystick(qboolean enable)
 {
 	int index = joy_enable.integer > 0 ? joy_index.integer : -1;
-	int numsdljoysticks;
+	int numsdljoysticks = 0;
 	qboolean success = false;
 	int sharedcount = 0;
 	int sdlindex = -1;
+#ifdef DP_SDL3
+	SDL_JoystickID *joysticks = NULL;
+#endif
 	sharedcount = VID_Shared_SetJoystick(index);
 	if (index >= 0 && index < sharedcount)
 		success = true;
 	sdlindex = index - sharedcount;
 
+#ifdef DP_SDL3
+	joysticks = SDL_GetJoysticks(&numsdljoysticks);
+#else
 	numsdljoysticks = SDL_NumJoysticks();
+#endif
 	if (sdlindex < 0 || sdlindex >= numsdljoysticks)
 		sdlindex = -1;
 
@@ -1754,23 +2141,40 @@ void VID_EnableJoystick(qboolean enable)
 		vid_sdljoystickindex = sdlindex;
 		// close SDL joystick if active
 		if (vid_sdljoystick)
+#ifdef DP_SDL3
+			SDL_CloseJoystick(vid_sdljoystick);
+#else
 			SDL_JoystickClose(vid_sdljoystick);
+#endif
 		vid_sdljoystick = NULL;
 		if (sdlindex >= 0)
 		{
+#ifdef DP_SDL3
+			vid_sdljoystick = joysticks ? SDL_OpenJoystick(joysticks[sdlindex]) : NULL;
+			if (vid_sdljoystick)
+			{
+				const char *joystickname = SDL_GetJoystickName(vid_sdljoystick);
+				Con_Printf("Joystick %i opened (SDL_Joystick %i is \"%s\" with %i axes, %i buttons, %i balls)\n", index, sdlindex, joystickname, (int)SDL_GetNumJoystickAxes(vid_sdljoystick), (int)SDL_GetNumJoystickButtons(vid_sdljoystick), (int)SDL_GetNumJoystickBalls(vid_sdljoystick));
+			}
+#else
 			vid_sdljoystick = SDL_JoystickOpen(sdlindex);
 			if (vid_sdljoystick)
 			{
 				const char *joystickname = SDL_JoystickName(vid_sdljoystick);
 				Con_Printf("Joystick %i opened (SDL_Joystick %i is \"%s\" with %i axes, %i buttons, %i balls)\n", index, sdlindex, joystickname, (int)SDL_JoystickNumAxes(vid_sdljoystick), (int)SDL_JoystickNumButtons(vid_sdljoystick), (int)SDL_JoystickNumBalls(vid_sdljoystick));
 			}
+#endif
 			else
 			{
-				Con_Printf("Joystick %i failed (SDL_JoystickOpen(%i) returned: %s)\n", index, sdlindex, SDL_GetError());
+				Con_Printf("Joystick %i failed (SDL_OpenJoystick(%i) returned: %s)\n", index, sdlindex, SDL_GetError());
 				sdlindex = -1;
 			}
 		}
 	}
+#ifdef DP_SDL3
+	if (joysticks)
+		SDL_free(joysticks);
+#endif
 
 	if (sdlindex >= 0)
 		success = true;
@@ -1803,12 +2207,20 @@ static void VID_SetIcon(void)
 	data = (char *) loadimagepixelsbgra("darkplaces-icon", false, false, false, NULL);
 	if(data)
 	{
+		width = image_width;
+		height = image_height;
+#ifdef DP_SDL3
+		icon = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_ARGB8888);
+		if (icon)
+			memcpy(icon->pixels, data, width * height * 4);
+		else
+			Con_Printf("Failed to create surface for the window Icon!\n%s\n", SDL_GetError());
+		Mem_Free(data);
+#else
 		unsigned int red = 0x00FF0000;
 		unsigned int green = 0x0000FF00;
 		unsigned int blue = 0x000000FF;
 		unsigned int alpha = 0xFF000000;
-		width = image_width;
-		height = image_height;
 
 		// reallocate with malloc, as this is in tempmempool (do not want)
 		xpm = data;
@@ -1827,6 +2239,7 @@ static void VID_SetIcon(void)
 					"%s\n", SDL_GetError());
 			free(data);
 		}
+#endif
 	}
 
 	// we only get here if non-XPM icon was missing, or SDL version is not
@@ -1879,6 +2292,29 @@ static void VID_SetIcon(void)
 
 				if (i == colors)
 				{
+#ifdef DP_SDL3
+					icon = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_INDEX8);
+					if (icon)
+					{
+						unsigned char *dst = (unsigned char *)icon->pixels;
+						SDL_Palette *pal = SDL_CreateSurfacePalette(icon);
+						for(j = 0; j < height; ++j)
+						{
+							for(i = 0; i < width; ++i)
+							{
+								dst[j * icon->pitch + i] = palenc[((unsigned char*)idata[colors+j+1])[i]];
+							}
+						}
+						if (pal)
+							SDL_SetPaletteColors(pal, palette, 0, colors);
+						if (thenone >= 0)
+							SDL_SetSurfaceColorKey(icon, true, thenone);
+					}
+					else
+					{
+						Con_Printf("Failed to create surface for the window Icon!\n%s\n", SDL_GetError());
+					}
+#else
 					// allocate the image data
 					data = (char*) malloc(width*height);
 
@@ -1907,6 +2343,7 @@ static void VID_SetIcon(void)
 								"%s\n", SDL_GetError());
 						free(data);
 					}
+#endif
 				}
 				else
 				{
@@ -1927,19 +2364,33 @@ static void VID_SetIcon(void)
 	}
 
 	if (icon)
+	{
 		SDL_SetWindowIcon(window, icon);
+#ifdef DP_SDL3
+		SDL_DestroySurface(icon);
+		icon = NULL;
+#endif
+	}
 	else
 		Con_Printf("Failed load icon!\n");
 }
 
 static void VID_OutputVersion(void)
 {
+#ifdef DP_SDL3
+	int version = SDL_GetVersion();
+	Con_Printf(	"Linked against SDL version %d.%d.%d\n"
+					"Using SDL library version %d.%d.%d\n",
+					SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION,
+					SDL_VERSIONNUM_MAJOR(version), SDL_VERSIONNUM_MINOR(version), SDL_VERSIONNUM_MICRO(version) );
+#else
 	SDL_version version;
 	SDL_GetVersion(&version);
 	Con_Printf(	"Linked against SDL version %d.%d.%d\n"
 					"Using SDL library version %d.%d.%d\n",
 					SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_PATCHLEVEL,
 					version.major, version.minor, version.patch );
+#endif
 }
 
 #ifdef WIN32
@@ -1990,9 +2441,13 @@ static void AdjustWindowBounds(viddef_mode_t *mode, RECT *rect)
 
 static qboolean VID_InitModeGL(viddef_mode_t *mode)
 {
+#ifdef DP_SDL3
+	SDL_WindowFlags windowflags = SDL_WINDOW_OPENGL;
+#else
 	int windowflags = SDL_WINDOW_SHOWN | SDL_WINDOW_OPENGL;
 	int xPos = SDL_WINDOWPOS_UNDEFINED;
 	int yPos = SDL_WINDOWPOS_UNDEFINED;
+#endif
 #ifndef USE_GLES2
 	int i;
 	const char *drivername;
@@ -2015,7 +2470,11 @@ static qboolean VID_InitModeGL(viddef_mode_t *mode)
 	i = COM_CheckParm("-gl_driver");
 	if (i && i < com_argc - 1)
 		drivername = com_argv[i + 1];
+#ifdef DP_SDL3
+	if (!SDL_GL_LoadLibrary(drivername))
+#else
 	if (SDL_GL_LoadLibrary(drivername) < 0)
+#endif
 	{
 		Con_Printf("Unable to load GL driver \"%s\": %s\n", drivername, SDL_GetError());
 		return false;
@@ -2046,14 +2505,18 @@ static qboolean VID_InitModeGL(viddef_mode_t *mode)
 			vid_mode_t *m = VID_GetDesktopMode();
 			mode->width = m->width;
 			mode->height = m->height;
+#ifdef DP_SDL3
+			windowflags |= SDL_WINDOW_FULLSCREEN;
+#else
 			windowflags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
 		}
 		else
 			windowflags |= SDL_WINDOW_FULLSCREEN;
 		vid_isfullscreen = true;
 	}
 	else {
-#ifdef WIN32
+#if defined(WIN32) && !defined(DP_SDL3)
 		RECT rect;
 		AdjustWindowBounds(mode, &rect);
 		xPos = rect.left;
@@ -2093,7 +2556,11 @@ static qboolean VID_InitModeGL(viddef_mode_t *mode)
 #endif
 	video_bpp = mode->bitsperpixel;
 	window_flags = windowflags;
+#ifdef DP_SDL3
+	window = SDL_CreateWindow(gamename, mode->width, mode->height, windowflags);
+#else
 	window = SDL_CreateWindow(gamename, xPos, yPos, mode->width, mode->height, windowflags);
+#endif
 	if (window == NULL)
 	{
 		Con_Printf("Failed to set video mode to %ix%i: %s\n", mode->width, mode->height, SDL_GetError());
@@ -2102,6 +2569,13 @@ static qboolean VID_InitModeGL(viddef_mode_t *mode)
 	}
 	VID_SetIcon();
 	SDL_GetWindowSize(window, &mode->width, &mode->height);
+	win_half_width = mode->width >> 1;
+	win_half_height = mode->height >> 1;
+#ifdef DP_SDL3
+	// SDL3 disables text input events by default; enable on desktop so console/menu typing works
+	if (!SDL_HasScreenKeyboardSupport())
+		SDL_StartTextInput(window);
+#endif
 	context = SDL_GL_CreateContext(window);
 	if (context == NULL)
 	{
@@ -2139,8 +2613,13 @@ extern cvar_t gl_info_driver;
 
 qboolean VID_InitMode(viddef_mode_t *mode)
 {
+#ifdef DP_SDL3
+	if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_InitSubSystem(SDL_INIT_VIDEO))
+		Sys_Error ("Failed to init SDL3 video subsystem: %s", SDL_GetError());
+#else
 	if (!SDL_WasInit(SDL_INIT_VIDEO) && SDL_InitSubSystem(SDL_INIT_VIDEO) < 0)
 		Sys_Error ("Failed to init SDL video subsystem: %s", SDL_GetError());
+#endif
 
 	return VID_InitModeGL(mode);
 }
@@ -2151,15 +2630,29 @@ void VID_Shutdown (void)
 	VID_SetMouse(false, false, false);
 	VID_RestoreSystemGamma();
 	if (vid_softsurface)
+#ifdef DP_SDL3
+		SDL_DestroySurface(vid_softsurface);
+#else
 		SDL_FreeSurface(vid_softsurface);
+#endif
 	vid_softsurface = NULL;
 	vid.softpixels = NULL;
 	if (vid.softdepthpixels)
 		free(vid.softdepthpixels);
 	vid.softdepthpixels = NULL;
 
-	SDL_DestroyWindow(window);
-	window = NULL;
+#ifdef DP_SDL3
+	if (context)
+	{
+		SDL_GL_DestroyContext(context);
+		context = NULL;
+	}
+#endif
+	if (window)
+	{
+		SDL_DestroyWindow(window);
+		window = NULL;
+	}
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
 
 	gl_driver[0] = 0;
@@ -2170,12 +2663,24 @@ void VID_Shutdown (void)
 
 int VID_SetGamma (unsigned short *ramps, int rampsize)
 {
+#ifdef DP_SDL3
+	(void)ramps;
+	(void)rampsize;
+	return 0;
+#else
 	return !SDL_SetWindowGammaRamp (window, ramps, ramps + rampsize, ramps + rampsize*2);
+#endif
 }
 
 int VID_GetGamma (unsigned short *ramps, int rampsize)
 {
+#ifdef DP_SDL3
+	(void)ramps;
+	(void)rampsize;
+	return 0;
+#else
 	return !SDL_GetWindowGammaRamp (window, ramps, ramps + rampsize, ramps + rampsize*2);
+#endif
 }
 
 void VID_Finish (void)
@@ -2196,7 +2701,11 @@ void VID_Finish (void)
 			if (vid_usingvsync != vid_usevsync)
 			{
 				vid_usingvsync = vid_usevsync;
+#ifdef DP_SDL3
+				if (SDL_GL_SetSwapInterval(vid_usevsync != 0))
+#else
 				if (SDL_GL_SetSwapInterval(vid_usevsync != 0) >= 0)
+#endif
 					Con_DPrintf("Vsync %s\n", vid_usevsync ? "activated" : "deactivated");
 				else
 					Con_DPrintf("ERROR: can't %s vsync\n", vid_usevsync ? "activate" : "deactivate");
@@ -2208,6 +2717,28 @@ void VID_Finish (void)
 
 vid_mode_t *VID_GetDesktopMode(void)
 {
+#ifdef DP_SDL3
+	SDL_DisplayID display = SDL_GetPrimaryDisplay();
+	const SDL_DisplayMode *mode = display ? SDL_GetDesktopDisplayMode(display) : NULL;
+	if (mode)
+	{
+		const SDL_PixelFormatDetails *details = SDL_GetPixelFormatDetails(mode->format);
+		desktop_mode.width = mode->w;
+		desktop_mode.height = mode->h;
+		desktop_mode.bpp = details ? details->bits_per_pixel : 32;
+		desktop_mode.refreshrate = (int)mode->refresh_rate;
+	}
+	else
+	{
+		desktop_mode.width = 1280;
+		desktop_mode.height = 720;
+		desktop_mode.bpp = 32;
+		desktop_mode.refreshrate = 60;
+	}
+	desktop_mode.pixelheight_num = 1;
+	desktop_mode.pixelheight_denom = 1;
+	return &desktop_mode;
+#else
 	SDL_DisplayMode mode;
 	int bpp;
 	Uint32 rmask, gmask, bmask, amask;
@@ -2223,12 +2754,36 @@ vid_mode_t *VID_GetDesktopMode(void)
 	// a read-window-size-after-entering-desktop-fullscreen hack for
 	// multiscreen setups.
 	return &desktop_mode;
+#endif
 }
 
 size_t VID_ListModes(vid_mode_t *modes, size_t maxcount)
 {
 	size_t k = 0;
 	int modenum;
+#ifdef DP_SDL3
+	int nummodes = 0;
+	SDL_DisplayID display = SDL_GetPrimaryDisplay();
+	SDL_DisplayMode **mode_list = display ? SDL_GetFullscreenDisplayModes(display, &nummodes) : NULL;
+	if (mode_list)
+	{
+		for (modenum = 0; modenum < nummodes; modenum++)
+		{
+			if (k >= maxcount)
+				break;
+			if (!mode_list[modenum])
+				continue;
+			modes[k].width = mode_list[modenum]->w;
+			modes[k].height = mode_list[modenum]->h;
+			modes[k].refreshrate = (int)mode_list[modenum]->refresh_rate;
+			modes[k].pixelheight_num = 1;
+			modes[k].pixelheight_denom = 1;
+			k++;
+		}
+		SDL_free(mode_list);
+	}
+	return k;
+#else
 	int nummodes = SDL_GetNumDisplayModes(0);
 	SDL_DisplayMode mode;
 	for (modenum = 0;modenum < nummodes;modenum++)
@@ -2246,4 +2801,5 @@ size_t VID_ListModes(vid_mode_t *modes, size_t maxcount)
 		k++;
 	}
 	return k;
+#endif
 }

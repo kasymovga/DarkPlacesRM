@@ -18,7 +18,11 @@
 
 #include <signal.h>
 
+#ifdef DP_SDL3
+#include <SDL3/SDL.h>
+#else
 #include <SDL.h>
+#endif
 
 #ifdef WIN32
 #ifdef _MSC_VER
@@ -242,7 +246,7 @@ int main (int argc, char *argv[])
 qboolean sys_supportsdlgetticks = true;
 unsigned int Sys_SDL_GetTicks (void)
 {
-	return SDL_GetTicks();
+	return (unsigned int)SDL_GetTicks();
 }
 void Sys_SDL_Delay (unsigned int milliseconds)
 {
