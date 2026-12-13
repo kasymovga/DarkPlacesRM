@@ -47,7 +47,8 @@ static int audio_device = 0;
 #endif
 
 // Fill output buffer from snd_renderbuffer (or mix directly when threaded)
-static void Buffer_Fill (Uint8 *stream, int len)
+// Note: SDL calls SDL_LockAudio() right before this function, so no need to lock the audio data here
+static void Buffer_Callback (void *userdata, Uint8 *stream, int len)
 {
 	unsigned int factor, RequestedFrames, MaxFrames, FrameCount;
 	unsigned int StartOffset, EndOffset;
@@ -103,13 +104,10 @@ static void Buffer_Fill (Uint8 *stream, int len)
 }
 
 #ifdef DP_SDL3
-static void SDLCALL Buffer_Callback (void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+static void SDLCALL Buffer_Callback_SDL3 (void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
 {
 	unsigned int factor;
 	Uint8 buf[4096];
-
-	(void)userdata;
-	(void)total_amount;
 
 	if (!snd_renderbuffer || additional_amount <= 0)
 		return;
@@ -126,17 +124,10 @@ static void SDLCALL Buffer_Callback (void *userdata, SDL_AudioStream *stream, in
 		chunk = (chunk / (int)factor) * (int)factor;
 		if (chunk <= 0)
 			chunk = (int)factor;
-		Buffer_Fill(buf, chunk);
+		Buffer_Callback(userdata, buf, chunk);
 		SDL_PutAudioStreamData(stream, buf, chunk);
 		additional_amount -= chunk;
 	}
-}
-#else
-// Note: SDL calls SDL_LockAudio() right before this function, so no need to lock the audio data here
-static void Buffer_Callback (void *userdata, Uint8 *stream, int len)
-{
-	(void)userdata;
-	Buffer_Fill(stream, len);
 }
 #endif
 
@@ -145,9 +136,6 @@ static void Buffer_Callback (void *userdata, Uint8 *stream, int len)
 static void SDLCALL Buffer_Capture_Callback (void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
 {
 	Uint8 buf[4096];
-
-	(void)userdata;
-	(void)total_amount;
 
 	while (additional_amount > 0)
 	{
@@ -304,7 +292,6 @@ qboolean SndSys_Init (const snd_format_t* requested, snd_format_t* suggested)
 #ifdef DP_SDL3
 	SDL_AudioSpec wantspec;
 
-	(void)suggested;
 	snd_threaded = false;
 
 	#ifdef CONFIG_VOIP
@@ -342,7 +329,7 @@ qboolean SndSys_Init (const snd_format_t* requested, snd_format_t* suggested)
 
 	sdlaudiotime = 0;
 
-	audio_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &wantspec, Buffer_Callback, NULL);
+	audio_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &wantspec, Buffer_Callback_SDL3, NULL);
 	if (!audio_stream)
 	{
 		Con_Printf("Failed to open the SDL3 audio device! (%s)\n", SDL_GetError());
