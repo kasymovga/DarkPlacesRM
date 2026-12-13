@@ -639,7 +639,7 @@ qboolean SndSys_CaptureAvailable (void)
 #ifdef DP_SDL3
 	return audio_capture_stream != NULL;
 #else
-	return audio_device_capture;
+	return audio_device_capture != 0;
 #endif
 }
 #endif
