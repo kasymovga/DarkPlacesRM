@@ -1,5 +1,9 @@
+#ifdef DP_SDL3
+#include <SDL3/SDL.h>
+#else
 #include <SDL.h>
 #include <SDL_thread.h>
+#endif
 #include "quakedef.h"
 #include "thread.h"
 
@@ -38,7 +42,11 @@ void _Thread_DestroyMutex(void *mutex, const char *filename, int fileline)
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p mutex destroy %s:%i\n", mutex, filename, fileline);
 #endif
+#ifdef DP_SDL3
+	SDL_DestroyMutex((SDL_Mutex *)mutex);
+#else
 	SDL_DestroyMutex((SDL_mutex *)mutex);
+#endif
 }
 
 int _Thread_LockMutex(void *mutex, const char *filename, int fileline)
@@ -46,7 +54,12 @@ int _Thread_LockMutex(void *mutex, const char *filename, int fileline)
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p mutex lock %s:%i\n"   , mutex, filename, fileline);
 #endif
+#ifdef DP_SDL3
+	SDL_LockMutex((SDL_Mutex *)mutex);
+	return 0;
+#else
 	return SDL_LockMutex((SDL_mutex *)mutex);
+#endif
 }
 
 int _Thread_UnlockMutex(void *mutex, const char *filename, int fileline)
@@ -54,12 +67,21 @@ int _Thread_UnlockMutex(void *mutex, const char *filename, int fileline)
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p mutex unlock %s:%i\n" , mutex, filename, fileline);
 #endif
+#ifdef DP_SDL3
+	SDL_UnlockMutex((SDL_Mutex *)mutex);
+	return 0;
+#else
 	return SDL_UnlockMutex((SDL_mutex *)mutex);
+#endif
 }
 
 void *_Thread_CreateCond(const char *filename, int fileline)
 {
+#ifdef DP_SDL3
+	void *cond = (void *)SDL_CreateCondition();
+#else
 	void *cond = (void *)SDL_CreateCond();
+#endif
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p cond create %s:%i\n"   , cond, filename, fileline);
 #endif
@@ -71,7 +93,11 @@ void _Thread_DestroyCond(void *cond, const char *filename, int fileline)
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p cond destroy %s:%i\n"   , cond, filename, fileline);
 #endif
+#ifdef DP_SDL3
+	SDL_DestroyCondition((SDL_Condition *)cond);
+#else
 	SDL_DestroyCond((SDL_cond *)cond);
+#endif
 }
 
 int _Thread_CondSignal(void *cond, const char *filename, int fileline)
@@ -79,7 +105,12 @@ int _Thread_CondSignal(void *cond, const char *filename, int fileline)
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p cond signal %s:%i\n"   , cond, filename, fileline);
 #endif
+#ifdef DP_SDL3
+	SDL_SignalCondition((SDL_Condition *)cond);
+	return 0;
+#else
 	return SDL_CondSignal((SDL_cond *)cond);
+#endif
 }
 
 int _Thread_CondBroadcast(void *cond, const char *filename, int fileline)
@@ -87,7 +118,12 @@ int _Thread_CondBroadcast(void *cond, const char *filename, int fileline)
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p cond broadcast %s:%i\n"   , cond, filename, fileline);
 #endif
+#ifdef DP_SDL3
+	SDL_BroadcastCondition((SDL_Condition *)cond);
+	return 0;
+#else
 	return SDL_CondBroadcast((SDL_cond *)cond);
+#endif
 }
 
 int _Thread_CondWait(void *cond, void *mutex, const char *filename, int fileline)
@@ -95,7 +131,12 @@ int _Thread_CondWait(void *cond, void *mutex, const char *filename, int fileline
 #ifdef THREADDEBUG
 	Sys_PrintfToTerminal("%p cond wait %s:%i\n"   , cond, filename, fileline);
 #endif
+#ifdef DP_SDL3
+	SDL_WaitCondition((SDL_Condition *)cond, (SDL_Mutex *)mutex);
+	return 0;
+#else
 	return SDL_CondWait((SDL_cond *)cond, (SDL_mutex *)mutex);
+#endif
 }
 
 void *_Thread_CreateThread(int (*fn)(void *), void *data, const char *filename, int fileline)
@@ -173,5 +214,9 @@ void _Thread_WaitBarrier(void *barrier, const char *filename, int fileline)
 }
 
 qboolean Thread_IsCurrent(void *thr) {
+#ifdef DP_SDL3
+	return SDL_GetThreadID((SDL_Thread *)thr) == SDL_GetCurrentThreadID();
+#else
 	return SDL_GetThreadID(thr) == SDL_GetThreadID(NULL);
+#endif
 }

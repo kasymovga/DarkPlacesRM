@@ -25,12 +25,21 @@ CC?=gcc
 CPUOPTIMIZATIONS?=-fno-math-errno -ffinite-math-only -fno-rounding-math -fno-signaling-nans -fno-trapping-math
 # NOTE: *never* *ever* use the -ffast-math or -funsafe-math-optimizations flag
 
+ifeq ($(DP_SDL3),1)
+SDLCONFIG_CFLAGS?=-DDP_SDL3 `pkg-config --cflags sdl3`
+ifeq ($(DP_SDL_STATIC),yes)
+SDLCONFIG_LIBS?=`pkg-config --static --libs sdl3`
+else
+SDLCONFIG_LIBS?=`pkg-config --libs sdl3`
+endif
+else
 SDL_CONFIG?=sdl2-config
 SDLCONFIG_CFLAGS?=`$(SDL_CONFIG) --cflags`
 ifeq ($(DP_SDL_STATIC),yes)
 SDLCONFIG_LIBS?=`$(SDL_CONFIG) --static-libs`
 else
 SDLCONFIG_LIBS?=`$(SDL_CONFIG) --libs`
+endif
 endif
 STRIP?=strip
 
@@ -228,7 +237,11 @@ LDFLAGS_LINUXSDL=$(LDFLAGS_UNIXCOMMON) -lrt -ldl $(LDFLAGS_UNIXSDL)
 
 # Link
 LDFLAGS_MACOSXSV=$(LDFLAGS_UNIXCOMMON) -ldl
+ifeq ($(DP_SDL3),1)
+LDFLAGS_MACOSXSDL=$(LDFLAGS_UNIXCOMMON) $(LDFLAGS_COMMONCL) -ldl $(SDLCONFIG_LIBS)
+else
 LDFLAGS_MACOSXSDL=$(LDFLAGS_UNIXCOMMON) $(LDFLAGS_COMMONCL) -ldl -framework IOKit $(SDLCONFIG_LIBS)
+endif
 
 ##### SunOS specific variables #####
 
