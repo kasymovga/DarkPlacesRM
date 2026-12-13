@@ -14,6 +14,10 @@
 #endif
 
 #include <signal.h>
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 
 #ifdef DP_SDL3
 #include <SDL3/SDL.h>
@@ -215,6 +219,10 @@ void Sys_InitConsole (void)
 int main (int argc, char *argv[])
 {
 	signal(SIGFPE, SIG_IGN);
+#ifdef __APPLE__
+	// Hint macOS XNU scheduler to keep main game/render loop on Apple Silicon P-cores
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 	com_argc = argc;
 	com_argv = (const char **)argv;
 	Sys_ProvideSelfFD();
