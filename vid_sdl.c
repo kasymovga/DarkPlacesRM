@@ -2664,8 +2664,6 @@ void VID_Shutdown (void)
 int VID_SetGamma (unsigned short *ramps, int rampsize)
 {
 #ifdef DP_SDL3
-	(void)ramps;
-	(void)rampsize;
 	return 0;
 #else
 	return !SDL_SetWindowGammaRamp (window, ramps, ramps + rampsize, ramps + rampsize*2);
@@ -2675,8 +2673,6 @@ int VID_SetGamma (unsigned short *ramps, int rampsize)
 int VID_GetGamma (unsigned short *ramps, int rampsize)
 {
 #ifdef DP_SDL3
-	(void)ramps;
-	(void)rampsize;
 	return 0;
 #else
 	return !SDL_GetWindowGammaRamp (window, ramps, ramps + rampsize, ramps + rampsize*2);
