@@ -106,6 +106,7 @@ static cvar_t net_slist_pause = {0, "net_slist_pause", "0", "when set to 1, the 
 static cvar_t net_slist_maxtries = {0, "net_slist_maxtries", "3", "how many times to ask the same server for information (more times gives better ping reports but takes longer)"};
 static cvar_t net_slist_favorites = {CVAR_SAVE | CVAR_NQUSERINFOHACK, "net_slist_favorites", "", "contains a list of IP addresses and ports to always query explicitly"};
 static cvar_t net_slist_extra = {CVAR_SAVE | CVAR_NQUSERINFOHACK, "net_slist_extra", "", "contains a list of IP addresses and ports to always query explicitly"};
+static cvar_t net_slist_blacklist = {CVAR_SAVE | CVAR_NQUSERINFOHACK, "net_slist_blacklist", "", "contains a list of IP addresses and ports (or crypto IDs) to hide from the server list"};
 static cvar_t net_tos_dscp = {CVAR_SAVE, "net_tos_dscp", "32", "DiffServ Codepoint for network sockets (may need game restart to apply)"};
 static cvar_t gameversion = {0, "gameversion", "0", "version of game data (mod-specific) to be sent to querying clients"};
 static cvar_t gameversion_min = {0, "gameversion_min", "-1", "minimum version of game data (mod-specific), when client and server gameversion mismatch in the server browser the server is shown as incompatible; if -1, gameversion is used alone"};
@@ -177,6 +178,60 @@ static int nFavorites = 0;
 static lhnetaddress_t favorites[MAX_FAVORITESERVERS];
 static int nFavorites_idfp = 0;
 static char favorites_idfp[MAX_FAVORITESERVERS][FP64_SIZE+1];
+
+static int nBlacklist = 0;
+static lhnetaddress_t blacklist[MAX_FAVORITESERVERS];
+static int nBlacklist_idfp = 0;
+static char blacklist_idfp[MAX_FAVORITESERVERS][FP64_SIZE+1];
+
+void NetConn_UpdateBlacklist(void)
+{
+	const char *p;
+	char com_token[MAX_INPUTLINE];
+	nBlacklist = 0;
+	nBlacklist_idfp = 0;
+	Cvar_LockThreadMutex();
+	p = net_slist_blacklist.string;
+	while((size_t) nBlacklist < sizeof(blacklist) / sizeof(*blacklist) && COM_ParseToken_Console(&p, com_token, sizeof(com_token)))
+	{
+		if(com_token[0] != '[' && strlen(com_token) == FP64_SIZE && !strchr(com_token, '.'))
+		{
+			if((size_t) nBlacklist_idfp < sizeof(blacklist_idfp) / sizeof(*blacklist_idfp))
+			{
+				strlcpy(blacklist_idfp[nBlacklist_idfp], com_token, sizeof(blacklist_idfp[nBlacklist_idfp]));
+				++nBlacklist_idfp;
+			}
+		}
+		else
+		{
+			if(LHNETADDRESS_FromString(&blacklist[nBlacklist], com_token, 26000))
+				++nBlacklist;
+		}
+	}
+	Cvar_UnlockThreadMutex();
+}
+
+static qboolean NetConn_IsBlacklisted(lhnetaddress_t *addr)
+{
+	int i;
+	if(nBlacklist > 0)
+	{
+		for(i = 0; i < nBlacklist; ++i)
+			if(LHNETADDRESS_Compare(addr, &blacklist[i]) == 0)
+				return true;
+	}
+	if(nBlacklist_idfp > 0)
+	{
+		char idfp[FP64_SIZE+1];
+		if(Crypto_RetrieveHostKey(addr, 0, NULL, 0, idfp, sizeof(idfp), NULL, NULL))
+		{
+			for(i = 0; i < nBlacklist_idfp; ++i)
+				if(!strcmp(idfp, blacklist_idfp[i]))
+					return true;
+		}
+	}
+	return false;
+}
 
 void NetConn_UpdateFavorites(void)
 {
@@ -266,6 +321,9 @@ static qboolean _ServerList_Entry_Compare( serverlist_entry_t *A, serverlist_ent
 {
 	int result = 0; // > 0 if for numbers A > B and for text if A < B
 
+	if(A->info.isblacklisted != B->info.isblacklisted)
+		return !A->info.isblacklisted;
+
 	if( serverlist_sortflags & SLSF_CATEGORIES )
 	{
 		result = A->info.category - B->info.category;
@@ -324,6 +382,9 @@ static qboolean _ServerList_Entry_Compare( serverlist_entry_t *A, serverlist_ent
 			break;
 		case SLIF_ISFAVORITE:
 			result = !!B->info.isfavorite - !!A->info.isfavorite;
+			break;
+		case SLIF_ISBLACKLISTED:
+			result = !!A->info.isblacklisted - !!B->info.isblacklisted;
 			break;
 		default:
 			Con_DPrint( "_ServerList_Entry_Compare: Bad serverlist_sortbyfield!\n" );
@@ -453,6 +514,8 @@ static qboolean _ServerList_Entry_Mask( serverlist_mask_t *mask, serverlist_info
 		return false;
 	if( !_ServerList_CompareInt( info->isfavorite, mask->tests[SLIF_ISFAVORITE], mask->info.isfavorite ))
 		return false;
+	if( !_ServerList_CompareInt( info->isblacklisted, mask->tests[SLIF_ISBLACKLISTED], mask->info.isblacklisted ))
+		return false;
 	return true;
 }
 
@@ -474,11 +537,13 @@ static void ServerList_ViewList_Insert( serverlist_entry_t *entry )
 	)
 		return;
 
-	// refresh the "favorite" status
+	// refresh the "favorite" and "blacklisted" status
 	entry->info.isfavorite = false;
+	entry->info.isblacklisted = false;
 	if(LHNETADDRESS_FromString(&addr, entry->info.cname, 26000))
 	{
 		char idfp[FP64_SIZE+1];
+		entry->info.isblacklisted = NetConn_IsBlacklisted(&addr);
 		for(i = 0; i < nFavorites; ++i)
 		{
 			if(LHNETADDRESS_Compare(&addr, &favorites[i]) == 0)
@@ -4187,6 +4252,7 @@ void NetConn_Init(void)
 	Cvar_RegisterVariable(&net_slist_maxtries);
 	Cvar_RegisterVariable(&net_slist_favorites);
 	Cvar_RegisterVariable(&net_slist_extra);
+	Cvar_RegisterVariable(&net_slist_blacklist);
 	Cvar_RegisterVariable(&net_slist_pause);
 	if(LHNET_DefaultDSCP(-1) >= 0) // register cvar only if supported
 		Cvar_RegisterVariable(&net_tos_dscp);

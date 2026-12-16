@@ -304,6 +304,8 @@ typedef struct serverlist_info_s
 	int category;
 	/// favorite server flag
 	qboolean isfavorite;
+	/// blacklisted server flag
+	qboolean isblacklisted;
 } serverlist_info_t;
 
 typedef enum
@@ -324,6 +326,7 @@ typedef enum
 	SLIF_PLAYERS,
 	SLIF_CATEGORY,
 	SLIF_ISFAVORITE,
+	SLIF_ISBLACKLISTED,
 	SLIF_COUNT
 } serverlist_infofield_t;
 
@@ -473,6 +476,8 @@ void ServerList_QueryList(qboolean resetcache, qboolean querydp, qboolean queryq
 void NetConn_UpdateFavorites(void);
 /// called whenever net_slist_extra changes
 void NetConn_UpdateExtra(void);
+/// called whenever net_slist_blacklist changes
+void NetConn_UpdateBlacklist(void);
 #endif
 
 #define MAX_CHALLENGES 128

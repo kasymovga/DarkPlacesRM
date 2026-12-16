@@ -433,6 +433,9 @@ static void VM_M_setserverlistmasknumber(prvm_prog_t *prog)
 		case SLIF_ISFAVORITE:
 			mask->info.isfavorite = number != 0;
 			break;
+		case SLIF_ISBLACKLISTED:
+			mask->info.isblacklisted = number != 0;
+			break;
 		default:
 			VM_Warning(prog, "VM_M_setserverlistmasknumber: Bad field number %i passed!\n", field );
 			return;
@@ -580,6 +583,9 @@ static void VM_M_getserverlistnumber(prvm_prog_t *prog)
 		case SLIF_ISFAVORITE:
 			PRVM_G_FLOAT( OFS_RETURN ) = cache->info.isfavorite;
 			break;
+		case SLIF_ISBLACKLISTED:
+			PRVM_G_FLOAT( OFS_RETURN ) = cache->info.isblacklisted;
+			break;
 		default:
 			Con_Print("VM_M_getserverlistnumber: bad field number passed!\n");
 	}
@@ -663,6 +669,8 @@ static void VM_M_getserverlistindexforkey(prvm_prog_t *prog)
 		PRVM_G_FLOAT( OFS_RETURN ) = SLIF_CATEGORY;
 	else if( !strcmp( key, "isfavorite" ) )
 		PRVM_G_FLOAT( OFS_RETURN ) = SLIF_ISFAVORITE;
+	else if( !strcmp( key, "isblacklisted" ) )
+		PRVM_G_FLOAT( OFS_RETURN ) = SLIF_ISBLACKLISTED;
 	else
 		PRVM_G_FLOAT( OFS_RETURN ) = -1;
 }

@@ -481,6 +481,8 @@ static void Cvar_SetQuick_Internal (cvar_t *var, const char *value, qboolean cva
 			NetConn_UpdateFavorites();
 		else if (!strcmp(var->name, "net_slist_extra"))
 			NetConn_UpdateExtra();
+		else if (!strcmp(var->name, "net_slist_blacklist"))
+			NetConn_UpdateBlacklist();
 #endif
 	}
 	#endif
