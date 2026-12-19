@@ -106,6 +106,18 @@ static cvar_t net_slist_pause = {0, "net_slist_pause", "0", "when set to 1, the 
 static cvar_t net_slist_maxtries = {0, "net_slist_maxtries", "3", "how many times to ask the same server for information (more times gives better ping reports but takes longer)"};
 static cvar_t net_slist_favorites = {CVAR_SAVE | CVAR_NQUSERINFOHACK, "net_slist_favorites", "", "contains a list of IP addresses and ports to always query explicitly"};
 static cvar_t net_slist_extra = {CVAR_SAVE | CVAR_NQUSERINFOHACK, "net_slist_extra", "", "contains a list of IP addresses and ports to always query explicitly"};
+#ifdef CONFIG_MENU
+static cvar_t cl_friends = {CVAR_SAVE, "cl_friends", "", "space-separated (quote-aware) list of friend nicknames to monitor across the server list"};
+static cvar_t cl_foes = {CVAR_SAVE, "cl_foes", "", "space-separated (quote-aware) list of muted foe nicknames (blocks public and private chat across all servers)"};
+static cvar_t cl_friends_interval = {CVAR_SAVE, "cl_friends_interval", "30", "seconds between automatic background server list scans for online friends (0 to disable)"};
+static cvar_t cl_friends_alert = {CVAR_SAVE, "cl_friends_alert", "1", "print console notifications when tracked friends join, move, or leave servers"};
+static cvar_t cl_friends_relay_timeout = {CVAR_SAVE, "cl_friends_relay_timeout", "120", "seconds to keep a ghost relay connection alive waiting for replies after the last ftell message"};
+static cvar_t cl_friends_relay_prefix = {CVAR_SAVE, "cl_friends_relay_prefix", "Relay_", "prefix prepended to your player name on ghost relay connections"};
+static void NetConn_Friends_ScanEntry(const serverlist_entry_t *entry);
+static void NetConn_Friends_Frame(void);
+static void NetConn_Ghost_Frame(void);
+static void NetConn_Ghost_Close(const char *reason);
+#endif
 static cvar_t net_tos_dscp = {CVAR_SAVE, "net_tos_dscp", "32", "DiffServ Codepoint for network sockets (may need game restart to apply)"};
 static cvar_t gameversion = {0, "gameversion", "0", "version of game data (mod-specific) to be sent to querying clients"};
 static cvar_t gameversion_min = {0, "gameversion_min", "-1", "minimum version of game data (mod-specific), when client and server gameversion mismatch in the server browser the server is shown as incompatible; if -1, gameversion is used alone"};
@@ -1737,6 +1749,7 @@ static void NetConn_ClientParsePacket_ServerList_UpdateCache(int n)
 		ServerList_ViewList_Insert( entry );
 	//	update the entry's state
 	serverlist_cache[n].query = SQS_QUERIED;
+	NetConn_Friends_ScanEntry(entry);
 }
 
 // returns true, if it's sensible to continue the processing
@@ -2576,6 +2589,8 @@ void NetConn_ClientFrame(void)
 	}
 #ifdef CONFIG_MENU
 	NetConn_QueryQueueFrame();
+	NetConn_Friends_Frame();
+	NetConn_Ghost_Frame();
 #endif
 	if (cls.netcon && realtime > cls.netcon->timeout && !sv.active)
 	{
@@ -4161,6 +4176,1804 @@ void Net_SlistQW_f(void)
 	} else
 		ServerList_QueryList(true, false, true, false);
 }
+
+cl_friend_t cl_friends_list[MAX_FRIENDS];
+int cl_friends_count = 0;
+static char friends_last_cvar[MAX_INPUTLINE];
+static qboolean friends_scan_active = false;
+static double friends_next_query_time = 2.0;
+
+static void NetConn_Friends_SyncConfig(void)
+{
+	cl_friend_t new_list[MAX_FRIENDS];
+	int new_count = 0;
+	const char *p;
+	char token[MAX_INPUTLINE];
+	char clean[64];
+	int i, j;
+
+	Cvar_LockThreadMutex();
+	if (!strcmp(friends_last_cvar, cl_friends.string))
+	{
+		Cvar_UnlockThreadMutex();
+		return;
+	}
+	strlcpy(friends_last_cvar, cl_friends.string, sizeof(friends_last_cvar));
+	p = friends_last_cvar;
+	Cvar_UnlockThreadMutex();
+
+	memset(new_list, 0, sizeof(new_list));
+	while (new_count < MAX_FRIENDS && COM_ParseToken_Console(&p, token, sizeof(token)))
+	{
+		qboolean dup = false;
+		COM_StringDecolorize(token, 0, clean, sizeof(clean), TRUE);
+		if (!clean[0])
+			continue;
+		for (i = 0; i < new_count; i++)
+		{
+			if (!strcasecmp(new_list[i].nick, clean))
+			{
+				dup = true;
+				break;
+			}
+		}
+		if (dup)
+			continue;
+
+		// preserve existing state if already tracked
+		for (j = 0; j < cl_friends_count; j++)
+		{
+			if (!strcasecmp(cl_friends_list[j].nick, clean))
+			{
+				new_list[new_count] = cl_friends_list[j];
+				break;
+			}
+		}
+		if (j == cl_friends_count)
+			strlcpy(new_list[new_count].nick, clean, sizeof(new_list[new_count].nick));
+		new_count++;
+	}
+
+	memcpy(cl_friends_list, new_list, sizeof(cl_friend_t) * new_count);
+	cl_friends_count = new_count;
+}
+
+static void NetConn_Friends_ScanEntry(const serverlist_entry_t *entry)
+{
+	const char *p;
+	char line[256];
+	char raw_name[128];
+	char clean_name[64];
+	int i;
+
+	NetConn_Friends_SyncConfig();
+	if (cl_friends_count == 0 || !entry || !entry->info.players[0])
+		return;
+
+	p = entry->info.players;
+	while (*p)
+	{
+		const char *eol = strchr(p, '\n');
+		size_t linelen = eol ? (size_t)(eol - p) : strlen(p);
+		const char *q1, *q2;
+		int score = 0, ping = 0;
+
+		if (linelen >= sizeof(line))
+			linelen = sizeof(line) - 1;
+		memcpy(line, p, linelen);
+		line[linelen] = 0;
+		p = eol ? (eol + 1) : (p + strlen(p));
+
+		q1 = strchr(line, '"');
+		if (!q1)
+			continue;
+		q2 = strrchr(q1 + 1, '"');
+		if (!q2 || q2 <= q1 + 1)
+			continue;
+
+		{
+			size_t namelen = (size_t)(q2 - (q1 + 1));
+			if (namelen >= sizeof(raw_name))
+				namelen = sizeof(raw_name) - 1;
+			memcpy(raw_name, q1 + 1, namelen);
+			raw_name[namelen] = 0;
+		}
+		COM_StringDecolorize(raw_name, 0, clean_name, sizeof(clean_name), TRUE);
+		if (!clean_name[0])
+			continue;
+
+		// parse "<score> <ping> ..."
+		{
+			const char *s = line;
+			char *endp;
+			score = (int)strtol(s, &endp, 10);
+			if (endp != s)
+				ping = (int)strtol(endp, NULL, 10);
+		}
+
+		for (i = 0; i < cl_friends_count; i++)
+		{
+			cl_friend_t *f = &cl_friends_list[i];
+			if (!strcasecmp(clean_name, f->nick))
+			{
+				qboolean was_online = f->online;
+				qboolean same_server = was_online && (
+					!strcmp(f->server_cname, entry->info.cname) ||
+					(f->server_name[0] && !strcmp(f->server_name, entry->info.name))
+				);
+				qboolean moved = was_online && !same_server;
+
+				f->online = true;
+				f->seen_this_scan = true;
+				f->spectator = (score == -666);
+				f->score = score;
+				f->ping = ping;
+				f->last_seen = realtime;
+				strlcpy(f->matched_name, raw_name, sizeof(f->matched_name));
+				if (!same_server)
+					strlcpy(f->server_cname, entry->info.cname, sizeof(f->server_cname));
+				strlcpy(f->server_name, entry->info.name, sizeof(f->server_name));
+				strlcpy(f->server_map, entry->info.map, sizeof(f->server_map));
+
+				if (cl_friends_alert.integer)
+				{
+					if (!was_online)
+						Con_Printf("^2[Friends]^7 %s^7 is online on ^5%s^7 (%s, %s)%s\n",
+							f->matched_name, f->server_name, f->server_map, f->server_cname,
+							f->spectator ? " ^3[spec]^7" : "");
+					else if (moved)
+						Con_Printf("^2[Friends]^7 %s^7 moved to ^5%s^7 (%s, %s)%s\n",
+							f->matched_name, f->server_name, f->server_map, f->server_cname,
+							f->spectator ? " ^3[spec]^7" : "");
+				}
+			}
+		}
+	}
+}
+
+static void NetConn_Friends_ScanAllCached(void)
+{
+	int n;
+	NetConn_Friends_SyncConfig();
+	if (cl_friends_count == 0)
+		return;
+	for (n = 0; n < serverlist_cachecount; n++)
+	{
+		if (serverlist_cache[n].query == SQS_QUERIED)
+			NetConn_Friends_ScanEntry(&serverlist_cache[n]);
+	}
+}
+
+static void NetConn_Friends_FinishScan(void)
+{
+	int i;
+	NetConn_Friends_ScanAllCached();
+	for (i = 0; i < cl_friends_count; i++)
+	{
+		cl_friend_t *f = &cl_friends_list[i];
+		if (f->online && !f->seen_this_scan)
+		{
+			f->online = false;
+			if (cl_friends_alert.integer)
+				Con_Printf("^3[Friends]^7 %s^7 is now offline (was on %s^7)\n",
+					f->matched_name[0] ? f->matched_name : f->nick, f->server_name);
+		}
+	}
+}
+
+static void NetConn_Friends_StartScan(void)
+{
+	int i;
+	NetConn_Friends_SyncConfig();
+	for (i = 0; i < cl_friends_count; i++)
+		cl_friends_list[i].seen_this_scan = false;
+	friends_scan_active = true;
+	ServerList_QueryList(false, true, false, false);
+}
+
+static void NetConn_Friends_Frame(void)
+{
+	int i;
+
+	NetConn_Friends_SyncConfig();
+	if (cl_friends_count == 0)
+	{
+		friends_scan_active = false;
+		return;
+	}
+
+	// piggyback on externally triggered serverlist queries (e.g. menu server browser)
+	if (!friends_scan_active && !serverlist_querysleep)
+	{
+		for (i = 0; i < cl_friends_count; i++)
+			cl_friends_list[i].seen_this_scan = false;
+		friends_scan_active = true;
+	}
+
+	if (friends_scan_active && serverlist_querysleep && !query_masters_next_frame_dp && !query_masters_next_frame_qw)
+	{
+		NetConn_Friends_FinishScan();
+		friends_scan_active = false;
+		if (cl_friends_interval.value > 0)
+			friends_next_query_time = realtime + max(10.0, cl_friends_interval.value);
+		return;
+	}
+
+	if (!friends_scan_active && serverlist_querysleep && cl_friends_interval.value > 0 && realtime >= friends_next_query_time)
+	{
+		NetConn_Friends_StartScan();
+		friends_next_query_time = realtime + max(10.0, cl_friends_interval.value);
+	}
+}
+
+static qboolean NetConn_Friends_LocalRelayValid(int slot, const char *srv, double ts);
+
+int NetConn_Friends_GetOrderedOnline(int *out_indices, int max_out)
+{
+	int count = 0;
+	int i, j;
+
+	NetConn_Friends_SyncConfig();
+	for (i = 0; i < cl_friends_count && count < max_out; i++)
+	{
+		if (cl_friends_list[i].online ||
+			NetConn_Friends_LocalRelayValid(cl_friends_list[i].local_relay_slot, cl_friends_list[i].local_relay_server, cl_friends_list[i].local_relay_time))
+			out_indices[count++] = i;
+	}
+
+	// Stable insertion sort by last_chat_time descending (MRU first)
+	for (i = 1; i < count; i++)
+	{
+		int key = out_indices[i];
+		double key_time = cl_friends_list[key].last_chat_time;
+		j = i - 1;
+		while (j >= 0 && cl_friends_list[out_indices[j]].last_chat_time < key_time)
+		{
+			out_indices[j + 1] = out_indices[j];
+			j--;
+		}
+		out_indices[j + 1] = key;
+	}
+
+	return count;
+}
+
+static void Net_Friends_f(void)
+{
+	int i, online_count, offline_count = 0;
+	int ordered[MAX_FRIENDS];
+
+	NetConn_Friends_SyncConfig();
+	if (cl_friends_count == 0)
+	{
+		Con_Print("No friends configured. Use 'friend_add <nick>' or set cl_friends.\n");
+		return;
+	}
+
+	if (serverlist_cachecount > 0)
+		NetConn_Friends_ScanAllCached();
+
+	online_count = NetConn_Friends_GetOrderedOnline(ordered, MAX_FRIENDS);
+
+	Con_Printf("Friends (%d tracked, %d servers cached%s):\n",
+		cl_friends_count, serverlist_cachecount, friends_scan_active ? ", scanning..." : "");
+
+	for (i = 0; i < online_count; i++)
+	{
+		cl_friend_t *f = &cl_friends_list[ordered[i]];
+		Con_Printf("  ^2f%d^7  %-20s ^7%s  ping %3d  ^5%s^7  (%s)  ^4%s^7\n",
+			i + 1,
+			f->matched_name[0] ? f->matched_name : f->nick,
+			f->spectator ? "^3[spec]^7" : "^2[play]^7",
+			f->ping,
+			f->server_name,
+			f->server_map,
+			f->server_cname);
+	}
+	if (online_count == 0)
+		Con_Print("  (no friends currently online)\n");
+
+	for (i = 0; i < cl_friends_count; i++)
+	{
+		if (!cl_friends_list[i].online)
+		{
+			if (offline_count == 0)
+				Con_Print("Offline:");
+			Con_Printf(" %s", cl_friends_list[i].nick);
+			offline_count++;
+		}
+	}
+	if (offline_count > 0)
+		Con_Print("\n");
+}
+
+#define MAX_DISCOVERED_PLAYERS 256
+typedef struct friend_discovered_player_s
+{
+	char nick_clean[64];
+	char raw_name[128];
+	qboolean spectator;
+	int ping;
+	char server_name[128];
+	char server_map[64];
+	char server_cname[128];
+}
+friend_discovered_player_t;
+
+static friend_discovered_player_t friend_discovered_players[MAX_DISCOVERED_PLAYERS];
+static int friend_discovered_count = 0;
+
+static qboolean NetConn_StrContainsCaseInsensitive(const char *haystack, const char *needle)
+{
+	size_t nlen;
+	const char *p;
+	if (!needle || !needle[0])
+		return true;
+	if (!haystack)
+		return false;
+	nlen = strlen(needle);
+	for (p = haystack; *p; p++)
+	{
+		if (!strncasecmp(p, needle, nlen))
+			return true;
+	}
+	return false;
+}
+
+static void Net_FriendPlayers_f(void)
+{
+	int n, i;
+	const char *filter = NULL;
+	qboolean include_bots = false;
+
+	if (Cmd_Argc() >= 2)
+	{
+		if (!strcasecmp(Cmd_Argv(1), "all"))
+			include_bots = true;
+		else
+			filter = Cmd_Argv(1);
+	}
+
+	if (serverlist_cachecount == 0)
+	{
+		Con_Print("Server list cache is empty — querying servers now. Run 'friend_players' again in a few seconds.\n");
+		ServerList_QueryList(false, true, false, false);
+		return;
+	}
+
+	friend_discovered_count = 0;
+	for (n = 0; n < serverlist_cachecount && friend_discovered_count < MAX_DISCOVERED_PLAYERS; n++)
+	{
+		const serverlist_entry_t *entry = &serverlist_cache[n];
+		const char *p;
+		char line[256];
+		char srv_clean[128];
+
+		if (entry->query != SQS_QUERIED || !entry->info.players[0])
+			continue;
+
+		COM_StringDecolorize(entry->info.name, 0, srv_clean, sizeof(srv_clean), TRUE);
+
+		p = entry->info.players;
+		while (*p && friend_discovered_count < MAX_DISCOVERED_PLAYERS)
+		{
+			const char *eol = strchr(p, '\n');
+			size_t linelen = eol ? (size_t)(eol - p) : strlen(p);
+			const char *q1, *q2;
+			char raw_name[128];
+			char clean_name[64];
+			int score = 0, ping = 0;
+			qboolean dup = false;
+
+			if (linelen >= sizeof(line))
+				linelen = sizeof(line) - 1;
+			memcpy(line, p, linelen);
+			line[linelen] = 0;
+			p = eol ? (eol + 1) : (p + strlen(p));
+
+			q1 = strchr(line, '"');
+			if (!q1)
+				continue;
+			q2 = strrchr(q1 + 1, '"');
+			if (!q2 || q2 <= q1 + 1)
+				continue;
+
+			{
+				size_t namelen = (size_t)(q2 - (q1 + 1));
+				if (namelen >= sizeof(raw_name))
+					namelen = sizeof(raw_name) - 1;
+				memcpy(raw_name, q1 + 1, namelen);
+				raw_name[namelen] = 0;
+			}
+			COM_StringDecolorize(raw_name, 0, clean_name, sizeof(clean_name), TRUE);
+			if (!clean_name[0])
+				continue;
+
+			{
+				const char *s = line;
+				char *endp;
+				score = (int)strtol(s, &endp, 10);
+				if (endp != s)
+					ping = (int)strtol(endp, NULL, 10);
+			}
+
+			// Skip bots (ping == 0) unless 'friend_players all' was requested
+			if (!include_bots && ping <= 0)
+				continue;
+
+			if (filter && !NetConn_StrContainsCaseInsensitive(clean_name, filter) && !NetConn_StrContainsCaseInsensitive(srv_clean, filter))
+				continue;
+
+			// Deduplicate multi-homed servers / same player nick on same server
+			for (i = 0; i < friend_discovered_count; i++)
+			{
+				if (!strcasecmp(friend_discovered_players[i].nick_clean, clean_name) &&
+					!strcmp(friend_discovered_players[i].server_name, entry->info.name))
+				{
+					dup = true;
+					break;
+				}
+			}
+			if (dup)
+				continue;
+
+			{
+				friend_discovered_player_t *dp = &friend_discovered_players[friend_discovered_count++];
+				strlcpy(dp->nick_clean, clean_name, sizeof(dp->nick_clean));
+				strlcpy(dp->raw_name, raw_name, sizeof(dp->raw_name));
+				dp->spectator = (score == -666);
+				dp->ping = ping;
+				strlcpy(dp->server_name, entry->info.name, sizeof(dp->server_name));
+				strlcpy(dp->server_map, entry->info.map, sizeof(dp->server_map));
+				strlcpy(dp->server_cname, entry->info.cname, sizeof(dp->server_cname));
+			}
+		}
+	}
+
+	Con_Printf("Online players (%d found across %d cached servers%s%s):\n",
+		friend_discovered_count, serverlist_cachecount,
+		filter ? ", filter: " : "", filter ? filter : "");
+
+	for (i = 0; i < friend_discovered_count; i++)
+	{
+		const friend_discovered_player_t *dp = &friend_discovered_players[i];
+		Con_Printf("  ^2#%-3d^7 %-22s ^7%s  ping %3d  ^5%s^7  (%s)\n",
+			i + 1,
+			dp->raw_name,
+			dp->spectator ? "^3[spec]^7" : "^2[play]^7",
+			dp->ping,
+			dp->server_name,
+			dp->server_map);
+	}
+	if (friend_discovered_count == 0)
+		Con_Print("  (no players found)\n");
+	else
+		Con_Print("Use 'friend_add #<number>' to add a player to your friend list.\n");
+}
+
+static void Net_FriendAdd_f(void)
+{
+	char clean[64];
+	char newval[MAX_INPUTLINE];
+	const char *nick;
+	int i;
+
+	if (Cmd_Argc() < 2)
+	{
+		Con_Print("usage: friend_add <nick|#number>\n");
+		return;
+	}
+
+	nick = Cmd_Argv(1);
+	if (nick[0] == '#')
+	{
+		int num = 0;
+		if (nick[1])
+			num = atoi(nick + 1);
+		else if (Cmd_Argc() >= 3)
+			num = atoi(Cmd_Argv(2));
+
+		if (num < 1 || num > friend_discovered_count)
+		{
+			Con_Printf("No player #%d. Run 'friend_players' first to list online players.\n", num);
+			return;
+		}
+		strlcpy(clean, friend_discovered_players[num - 1].nick_clean, sizeof(clean));
+	}
+	else
+	{
+		COM_StringDecolorize(nick, 0, clean, sizeof(clean), TRUE);
+	}
+	if (!clean[0])
+		return;
+
+	NetConn_Friends_SyncConfig();
+	for (i = 0; i < cl_friends_count; i++)
+	{
+		if (!strcasecmp(cl_friends_list[i].nick, clean))
+		{
+			Con_Printf("Friend '%s' is already in cl_friends.\n", clean);
+			return;
+		}
+	}
+
+	if (strchr(clean, ' ') || strchr(clean, ';') || strchr(clean, '\t'))
+		dpsnprintf(newval, sizeof(newval), "%s%s\"%s\"", cl_friends.string, cl_friends.string[0] ? " " : "", clean);
+	else
+		dpsnprintf(newval, sizeof(newval), "%s%s%s", cl_friends.string, cl_friends.string[0] ? " " : "", clean);
+
+	Cvar_SetQuick(&cl_friends, newval);
+	NetConn_Friends_SyncConfig();
+	Con_Printf("Added friend '%s'.\n", clean);
+
+	if (serverlist_cachecount > 0)
+		NetConn_Friends_ScanAllCached();
+	else
+		NetConn_Friends_StartScan();
+}
+
+static void Net_FriendRemove_f(void)
+{
+	char clean[64];
+	char newval[MAX_INPUTLINE];
+	int i;
+	qboolean found = false;
+
+	if (Cmd_Argc() < 2)
+	{
+		Con_Print("usage: friend_remove <nick>\n");
+		return;
+	}
+
+	COM_StringDecolorize(Cmd_Argv(1), 0, clean, sizeof(clean), TRUE);
+	NetConn_Friends_SyncConfig();
+	newval[0] = 0;
+
+	for (i = 0; i < cl_friends_count; i++)
+	{
+		if (!strcasecmp(cl_friends_list[i].nick, clean))
+		{
+			found = true;
+			continue;
+		}
+		if (newval[0])
+			strlcat(newval, " ", sizeof(newval));
+		if (strchr(cl_friends_list[i].nick, ' '))
+		{
+			strlcat(newval, "\"", sizeof(newval));
+			strlcat(newval, cl_friends_list[i].nick, sizeof(newval));
+			strlcat(newval, "\"", sizeof(newval));
+		}
+		else
+			strlcat(newval, cl_friends_list[i].nick, sizeof(newval));
+	}
+
+	if (!found)
+	{
+		Con_Printf("Friend '%s' not found in cl_friends.\n", clean);
+		return;
+	}
+
+	Cvar_SetQuick(&cl_friends, newval);
+	NetConn_Friends_SyncConfig();
+	Con_Printf("Removed friend '%s'.\n", clean);
+}
+
+static void Net_FriendScan_f(void)
+{
+	NetConn_Friends_SyncConfig();
+	if (cl_friends_count == 0)
+	{
+		Con_Print("No friends configured. Use 'friend_add <nick>' first.\n");
+		return;
+	}
+	Con_Printf("Scanning servers for %d friend(s)...\n", cl_friends_count);
+	NetConn_Friends_StartScan();
+}
+
+static void Net_FriendJoin_f(void)
+{
+	const char *arg;
+	int target;
+
+	if (Cmd_Argc() < 2)
+	{
+		Con_Print("usage: friend_join <f#|#>\n");
+		return;
+	}
+
+	arg = Cmd_Argv(1);
+	if (arg[0] == 'f' || arg[0] == 'F')
+		arg++;
+	target = atoi(arg);
+	if (target <= 0)
+	{
+		Con_Print("usage: friend_join <f#|#>\n");
+		return;
+	}
+
+	{
+		int ordered[MAX_FRIENDS];
+		int online_count = NetConn_Friends_GetOrderedOnline(ordered, MAX_FRIENDS);
+		if (target >= 1 && target <= online_count)
+		{
+			cl_friend_t *f = &cl_friends_list[ordered[target - 1]];
+			char cmdbuf[256];
+			Con_Printf("Connecting to %s (%s)...\n", f->server_name, f->server_cname);
+			dpsnprintf(cmdbuf, sizeof(cmdbuf), "connect %s\n", f->server_cname);
+			Cbuf_AddText(cmdbuf);
+			return;
+		}
+	}
+	Con_Printf("No online friend f%d. Run 'friends' to list online friends.\n", target);
+}
+
+//=============================================================================
+// Ghost Relay Connection for cross-server ftell messaging
+//=============================================================================
+
+typedef enum ghost_state_e
+{
+	GHOST_IDLE = 0,
+	GHOST_CHALLENGE,
+	GHOST_CONNECTING,
+	GHOST_SIGNON1,
+	GHOST_SIGNON2,
+	GHOST_SPAWNING,
+	GHOST_READY
+}
+ghost_state_t;
+
+#define GHOST_MAX_QUEUE 8
+
+typedef struct cl_ghost_s
+{
+	ghost_state_t state;
+	lhnetsocket_t *sock;
+	netconn_t *conn;
+	lhnetaddress_t addr;
+	char server_cname[128];
+	char server_name[128];
+	char target_nick[64];
+	char ghost_name[64];
+	char ghost_name_clean[64];
+	int target_slot; // 1-based entity slot for tell #N, or 0 if unknown
+	double next_retry_time;
+	int retries_left;
+	double next_keepalive_time;
+	double idle_deadline;
+	char queue[GHOST_MAX_QUEUE][512];
+	int queue_count;
+}
+cl_ghost_t;
+
+static cl_ghost_t cl_ghost;
+
+static void NetConn_Ghost_Flush(void)
+{
+	sizebuf_t empty;
+	unsigned char emptybuf[4];
+	if (!cl_ghost.conn)
+		return;
+	memset(&empty, 0, sizeof(empty));
+	empty.data = emptybuf;
+	empty.maxsize = sizeof(emptybuf);
+	NetConn_SendUnreliableMessage(cl_ghost.conn, &empty, PROTOCOL_DARKPLACES7, 10000, 0, false);
+}
+
+static void NetConn_Ghost_SendStringCmd(const char *cmd)
+{
+	if (!cl_ghost.conn)
+		return;
+	MSG_WriteByte(&cl_ghost.conn->message, clc_stringcmd);
+	MSG_WriteString(&cl_ghost.conn->message, cmd);
+	NetConn_Ghost_Flush();
+}
+
+static void NetConn_Ghost_SendTell(const char *msg)
+{
+	char cmd[768];
+	if (!cl_ghost.conn || cl_ghost.state != GHOST_READY)
+		return;
+	if (cl_ghost.target_slot > 0)
+		dpsnprintf(cmd, sizeof(cmd), "tell #%d %s", cl_ghost.target_slot, msg);
+	else if (strchr(cl_ghost.target_nick, ' '))
+		dpsnprintf(cmd, sizeof(cmd), "tell \"%s\" %s", cl_ghost.target_nick, msg);
+	else
+		dpsnprintf(cmd, sizeof(cmd), "tell %s %s", cl_ghost.target_nick, msg);
+
+	NetConn_Ghost_SendStringCmd(cmd);
+	Con_Printf("^6[ftell -> %s @ %s]^7 %s\n", cl_ghost.target_nick, cl_ghost.server_name, msg);
+	cl_ghost.idle_deadline = realtime + max(15.0, cl_friends_relay_timeout.value);
+}
+
+static void NetConn_Ghost_SendCvarReply(const char *cvarname)
+{
+	cvar_t *c;
+	char cmd[512];
+
+	if (!cl_ghost.conn || !cvarname || !cvarname[0])
+		return;
+
+	Cvar_LockThreadMutex();
+	c = Cvar_FindVar(cvarname);
+	if (c && !(c->flags & CVAR_PRIVATE) && c->string[0])
+		dpsnprintf(cmd, sizeof(cmd), "sentcvar %s \"%s\"", c->name, c->string);
+	else if (!strcmp(cvarname, "_cl_id"))
+		dpsnprintf(cmd, sizeof(cmd), "sentcvar _cl_id \"relay\"");
+	else
+		dpsnprintf(cmd, sizeof(cmd), "sentcvar %s", cvarname);
+	Cvar_UnlockThreadMutex();
+
+	NetConn_Ghost_SendStringCmd(cmd);
+}
+
+static void NetConn_Ghost_HandleStufftext(const char *text)
+{
+	const char *p = text;
+	char line[256];
+
+	while (p && *p)
+	{
+		const char *sep = p;
+		size_t len;
+		const char *q;
+		char varname[128];
+		size_t vlen = 0;
+
+		while (*sep && *sep != '\n' && *sep != ';')
+			sep++;
+		len = (size_t)(sep - p);
+		if (len >= sizeof(line))
+			len = sizeof(line) - 1;
+		memcpy(line, p, len);
+		line[len] = 0;
+		p = *sep ? (sep + 1) : sep;
+
+		q = line;
+		while (*q == ' ' || *q == '\t')
+			q++;
+		if (!strncasecmp(q, "sendcvar ", 9))
+		{
+			q += 9;
+			while (*q == ' ' || *q == '\t')
+				q++;
+			while (*q && *q != ' ' && *q != '\t' && *q != '\r' && vlen + 1 < sizeof(varname))
+				varname[vlen++] = *q++;
+			varname[vlen] = 0;
+			if (varname[0])
+				NetConn_Ghost_SendCvarReply(varname);
+		}
+	}
+}
+
+static void NetConn_Ghost_FlushQueue(void)
+{
+	int i;
+	if (cl_ghost.state != GHOST_READY || !cl_ghost.conn)
+		return;
+	NetConn_Ghost_SendCvarReply("_cl_id");
+	for (i = 0; i < cl_ghost.queue_count; i++)
+		NetConn_Ghost_SendTell(cl_ghost.queue[i]);
+	cl_ghost.queue_count = 0;
+}
+
+static void NetConn_Ghost_Close(const char *reason)
+{
+	if (cl_ghost.state == GHOST_IDLE && !cl_ghost.conn && !cl_ghost.sock)
+		return;
+	if (cl_ghost.conn)
+	{
+		MSG_WriteByte(&cl_ghost.conn->message, clc_disconnect);
+		NetConn_Ghost_Flush();
+		NetConn_Close(cl_ghost.conn);
+		cl_ghost.conn = NULL;
+	}
+	if (cl_ghost.sock)
+	{
+		LHNET_CloseSocket(cl_ghost.sock);
+		cl_ghost.sock = NULL;
+	}
+	if (reason && reason[0])
+		Con_Printf("^6[ftell]^7 Relay to %s closed (%s).\n", cl_ghost.server_name[0] ? cl_ghost.server_name : cl_ghost.server_cname, reason);
+	memset(&cl_ghost, 0, sizeof(cl_ghost));
+}
+
+static qboolean NetConn_Ghost_Connect(const char *server_cname, const char *server_name, const char *target_nick)
+{
+	lhnetaddress_t localaddr;
+	char myname_clean[64];
+
+	NetConn_Ghost_Close(NULL);
+
+	if (!LHNETADDRESS_FromString(&cl_ghost.addr, server_cname, 26000))
+	{
+		Con_Printf("^1[ftell]^7 Invalid server address: %s\n", server_cname);
+		return false;
+	}
+	if (!LHNETADDRESS_FromPort(&localaddr, LHNETADDRESS_GetAddressType(&cl_ghost.addr), 0))
+	{
+		Con_Print("^1[ftell]^7 Failed to prepare local relay address.\n");
+		return false;
+	}
+	cl_ghost.sock = LHNET_OpenSocket_Connectionless(&localaddr);
+	if (!cl_ghost.sock)
+	{
+		Con_Print("^1[ftell]^7 Failed to open local relay UDP socket.\n");
+		return false;
+	}
+
+	strlcpy(cl_ghost.server_cname, server_cname, sizeof(cl_ghost.server_cname));
+	strlcpy(cl_ghost.server_name, server_name && server_name[0] ? server_name : server_cname, sizeof(cl_ghost.server_name));
+	strlcpy(cl_ghost.target_nick, target_nick, sizeof(cl_ghost.target_nick));
+
+	COM_StringDecolorize(cl_name.string, 0, myname_clean, sizeof(myname_clean), TRUE);
+	if (!myname_clean[0])
+		strlcpy(myname_clean, "player", sizeof(myname_clean));
+	dpsnprintf(cl_ghost.ghost_name, sizeof(cl_ghost.ghost_name), "%s%s", cl_friends_relay_prefix.string, myname_clean);
+	COM_StringDecolorize(cl_ghost.ghost_name, 0, cl_ghost.ghost_name_clean, sizeof(cl_ghost.ghost_name_clean), TRUE);
+
+	cl_ghost.state = GHOST_CHALLENGE;
+	cl_ghost.retries_left = 6;
+	cl_ghost.next_retry_time = 0; // send immediately on next frame
+	cl_ghost.idle_deadline = realtime + max(15.0, cl_friends_relay_timeout.value);
+	Con_Printf("^6[ftell]^7 Opening relay to ^5%s^7 (%s) for %s...\n", cl_ghost.server_name, cl_ghost.server_cname, cl_ghost.target_nick);
+	return true;
+}
+
+static qboolean NetConn_Ghost_IsTargetSay(const char *clean, const char *target_nick)
+{
+	size_t tlen = strlen(target_nick);
+	const char *p;
+
+	if (tlen == 0)
+		return false;
+
+	// Public say: "Target#1: msg" or "Target: msg"
+	if (!strncasecmp(clean, target_nick, tlen))
+	{
+		p = clean + tlen;
+		if (*p == '#')
+		{
+			p++;
+			while (*p >= '0' && *p <= '9')
+				p++;
+		}
+		if (*p == ':')
+			return true;
+	}
+
+	// Spectator/team say: "(Target#1) msg" or "(Target) msg"
+	if (clean[0] == '(' && !strncasecmp(clean + 1, target_nick, tlen))
+	{
+		p = clean + 1 + tlen;
+		if (*p == '#')
+		{
+			p++;
+			while (*p >= '0' && *p <= '9')
+				p++;
+		}
+		if (*p == ')')
+			return true;
+	}
+
+	return false;
+}
+
+static void NetConn_Ghost_HandlePrint(const char *text)
+{
+	const char *body = text;
+	char clean[1024];
+	qboolean is_chat = false;
+	qboolean match = false;
+
+	if (!text || !text[0])
+		return;
+
+	// In Rexuiz/DarkPlaces, player chat and private tells start with \x01.
+	// \x03 is used for server notifications/announcements and is ignored.
+	if (body[0] == '\x01')
+	{
+		is_chat = true;
+		body++;
+	}
+
+	COM_StringDecolorize(body, 0, clean, sizeof(clean), TRUE);
+
+	// Surface server errors / flood control messages from our tell
+	if (strstr(clean, "FLOOD CONTROL:") || strstr(clean, "ERROR: usage: tell"))
+	{
+		Con_Printf("^6[ftell %s]^7 %s", cl_ghost.server_name, body);
+		if (body[strlen(body) - 1] != '\n')
+			Con_Print("\n");
+		return;
+	}
+
+	if (!is_chat)
+		return;
+
+	// Skip our own echoed private tell ("* You tell ..." / "You tell ...")
+	if (!strncasecmp(clean, "You tell ", 9) || !strncasecmp(clean, "* You tell ", 11))
+		return;
+	if (cl_ghost.ghost_name_clean[0] && !strncasecmp(clean, cl_ghost.ghost_name_clean, strlen(cl_ghost.ghost_name_clean)))
+		return;
+
+	// Match ONLY private tells addressed to us, or public/spec say from target friend
+	if (strstr(clean, " tells you:") != NULL)
+		match = true;
+	else if (NetConn_Ghost_IsTargetSay(clean, cl_ghost.target_nick))
+		match = true;
+
+	if (match)
+	{
+		int fi;
+		Con_Printf("^6[ftell %s]^7 %s", cl_ghost.server_name, body);
+		if (body[strlen(body) - 1] != '\n')
+			Con_Print("\n");
+		cl_ghost.idle_deadline = realtime + max(15.0, cl_friends_relay_timeout.value);
+		for (fi = 0; fi < cl_friends_count; fi++)
+		{
+			if (!strcasecmp(cl_friends_list[fi].nick, cl_ghost.target_nick))
+			{
+				cl_friends_list[fi].last_chat_time = realtime;
+				break;
+			}
+		}
+	}
+}
+
+static void NetConn_Ghost_ParseMessage(sizebuf_t *msg)
+{
+	int cmd;
+	char strbuf[2048];
+
+	while (!msg->badread && msg->readcount < msg->cursize)
+	{
+		cmd = MSG_ReadByte(msg);
+		if (cmd == -1)
+			break;
+		switch (cmd)
+		{
+		case svc_nop:
+			break;
+		case svc_disconnect:
+			NetConn_Ghost_Close("server disconnected");
+			return;
+		case svc_print:
+			MSG_ReadString(msg, strbuf, sizeof(strbuf));
+			if (cl_ghost.state == GHOST_READY)
+				NetConn_Ghost_HandlePrint(strbuf);
+			break;
+		case svc_stufftext:
+			MSG_ReadString(msg, strbuf, sizeof(strbuf));
+			NetConn_Ghost_HandleStufftext(strbuf);
+			break;
+		case svc_centerprint:
+			MSG_ReadString(msg, strbuf, sizeof(strbuf));
+			break;
+		case svc_updatename:
+		{
+			int slot = MSG_ReadByte(msg);
+			char clean[64];
+			MSG_ReadString(msg, strbuf, sizeof(strbuf));
+			COM_StringDecolorize(strbuf, 0, clean, sizeof(clean), TRUE);
+			if (clean[0] && !strcasecmp(clean, cl_ghost.target_nick))
+				cl_ghost.target_slot = slot + 1;
+			break;
+		}
+		case svc_updatefrags:
+			MSG_ReadByte(msg);
+			MSG_ReadShort(msg);
+			break;
+		case svc_updatecolors:
+			MSG_ReadByte(msg);
+			MSG_ReadByte(msg);
+			break;
+		case svc_time:
+			MSG_ReadFloat(msg);
+			break;
+		case svc_lightstyle:
+			MSG_ReadByte(msg);
+			MSG_ReadString(msg, strbuf, sizeof(strbuf));
+			break;
+		case svc_updatestat:
+			MSG_ReadByte(msg);
+			MSG_ReadLong(msg);
+			break;
+		case svc_updatestatubyte:
+			MSG_ReadByte(msg);
+			MSG_ReadByte(msg);
+			break;
+		case svc_setview:
+			MSG_ReadShort(msg);
+			break;
+		case svc_setangle:
+			MSG_ReadShort(msg);
+			MSG_ReadShort(msg);
+			MSG_ReadShort(msg);
+			break;
+		case svc_cdtrack:
+			MSG_ReadByte(msg);
+			MSG_ReadByte(msg);
+			break;
+		case svc_signonnum:
+		{
+			int signon = MSG_ReadByte(msg);
+			if (signon == 3 && cl_ghost.state == GHOST_SPAWNING)
+			{
+				cl_ghost.state = GHOST_READY;
+				cl_ghost.next_keepalive_time = realtime + 15.0;
+				NetConn_Ghost_FlushQueue();
+			}
+			break;
+		}
+		default:
+			// Fallback scan: if an unparsed opcode (e.g. svc_sound / svc_temp_entity)
+			// precedes a chat svc_print (\x08\x01...'\n'\0) in the same reliable packet,
+			// still extract and process the chat/tell message!
+			if (cl_ghost.state == GHOST_READY)
+			{
+				int pos = msg->readcount;
+				while (pos + 3 < msg->cursize)
+				{
+					if (msg->data[pos] == svc_print && msg->data[pos + 1] == '\x01')
+					{
+						int start = pos + 1;
+						int end = start;
+						while (end < msg->cursize && msg->data[end] != 0)
+							end++;
+						if (end < msg->cursize && end > start + 2 && msg->data[end - 1] == '\n')
+						{
+							size_t len = min((size_t)(end - start), sizeof(strbuf) - 1);
+							memcpy(strbuf, &msg->data[start], len);
+							strbuf[len] = 0;
+							NetConn_Ghost_HandlePrint(strbuf);
+							pos = end + 1;
+							continue;
+						}
+					}
+					pos++;
+				}
+			}
+			return;
+		}
+	}
+}
+
+static void NetConn_Ghost_Frame(void)
+{
+	unsigned char readbuffer[NET_HEADERSIZE + NET_MAXMESSAGE];
+	lhnetaddress_t peeraddress;
+	int length;
+
+	if (cl_ghost.state == GHOST_IDLE)
+		return;
+
+	if (realtime >= cl_ghost.idle_deadline)
+	{
+		NetConn_Ghost_Close("idle timeout");
+		return;
+	}
+
+	// Handle challenge/connect retries
+	if (cl_ghost.state == GHOST_CHALLENGE && realtime >= cl_ghost.next_retry_time)
+	{
+		if (cl_ghost.retries_left <= 0)
+		{
+			NetConn_Ghost_Close("connection timed out");
+			return;
+		}
+		cl_ghost.retries_left--;
+		cl_ghost.next_retry_time = realtime + 1.0;
+		NetConn_WriteString(cl_ghost.sock, "\377\377\377\377getchallenge", &cl_ghost.addr);
+	}
+
+	// Read all pending packets on the dedicated ghost socket
+	while (cl_ghost.sock && (length = NetConn_Read(cl_ghost.sock, readbuffer, sizeof(readbuffer), &peeraddress)) > 0)
+	{
+		if (LHNETADDRESS_Compare(&peeraddress, &cl_ghost.addr) != 0)
+			continue;
+
+		if (length >= 5 && readbuffer[0] == 255 && readbuffer[1] == 255 && readbuffer[2] == 255 && readbuffer[3] == 255)
+		{
+			char *string = (char *)readbuffer + 4;
+			int slen = length - 4;
+			readbuffer[min(length, (int)sizeof(readbuffer) - 1)] = 0;
+
+			if (cl_ghost.state == GHOST_CHALLENGE && slen >= 10 && !memcmp(string, "challenge ", 10))
+			{
+				char senddata[1500];
+				char protocolnames[256];
+				Protocol_Names(protocolnames, sizeof(protocolnames));
+				memcpy(senddata, "\377\377\377\377", 4);
+				dpsnprintf(senddata + 4, sizeof(senddata) - 4,
+					"connect\\protocol\\darkplaces 3\\protocols\\%s\\challenge\\%s",
+					protocolnames, string + 10);
+				NetConn_WriteString(cl_ghost.sock, senddata, &cl_ghost.addr);
+				cl_ghost.state = GHOST_CONNECTING;
+				cl_ghost.next_retry_time = realtime + 5.0;
+				continue;
+			}
+			if (cl_ghost.state == GHOST_CONNECTING && slen == 6 && !memcmp(string, "accept", 6))
+			{
+				cl_ghost.conn = NetConn_Open(cl_ghost.sock, &cl_ghost.addr);
+				if (!cl_ghost.conn)
+				{
+					NetConn_Ghost_Close("failed to allocate netconn");
+					return;
+				}
+				cl_ghost.state = GHOST_SIGNON1;
+				continue;
+			}
+			if ((cl_ghost.state == GHOST_CHALLENGE || cl_ghost.state == GHOST_CONNECTING) && slen > 7 && !memcmp(string, "reject ", 7))
+			{
+				char reason[160];
+				dpsnprintf(reason, sizeof(reason), "rejected: %s", string + 7);
+				NetConn_Ghost_Close(reason);
+				return;
+			}
+			continue;
+		}
+
+		if (cl_ghost.conn && length >= (int)NET_HEADERSIZE)
+		{
+			int ret = NetConn_ReceivedMessage(cl_ghost.conn, readbuffer, length, PROTOCOL_DARKPLACES7, net_messagetimeout.value);
+			if (ret == 2)
+			{
+				if (cl_ghost.state == GHOST_SIGNON1)
+				{
+					char namecmd[128];
+					dpsnprintf(namecmd, sizeof(namecmd), "name \"%s\"", cl_ghost.ghost_name);
+					NetConn_Ghost_SendStringCmd(namecmd);
+					NetConn_Ghost_SendStringCmd("rate 5000");
+					NetConn_Ghost_SendStringCmd("prespawn");
+					cl_ghost.state = GHOST_SIGNON2;
+				}
+				else if (cl_ghost.state == GHOST_SIGNON2)
+				{
+					NetConn_Ghost_SendStringCmd("spawn");
+					cl_ghost.state = GHOST_SPAWNING;
+				}
+				else if (cl_ghost.state == GHOST_SPAWNING)
+				{
+					NetConn_Ghost_ParseMessage(&sv_message);
+					if (cl_ghost.state == GHOST_SPAWNING)
+					{
+						// Even if svc_clientdata preceded svc_signonnum 3 in this packet,
+						// Host_Spawn_f always ends with signon 3 — we're spawned and ready!
+						cl_ghost.state = GHOST_READY;
+						cl_ghost.next_keepalive_time = realtime + 15.0;
+						NetConn_Ghost_FlushQueue();
+					}
+				}
+				else if (cl_ghost.state == GHOST_READY)
+				{
+					NetConn_Ghost_ParseMessage(&sv_message);
+				}
+			}
+		}
+	}
+
+	if (cl_ghost.state == GHOST_CONNECTING && realtime >= cl_ghost.next_retry_time)
+	{
+		NetConn_Ghost_Close("connect timed out");
+		return;
+	}
+
+	// Keepalive + reliable resend pump
+	if (cl_ghost.conn)
+	{
+		if (cl_ghost.state == GHOST_READY && realtime >= cl_ghost.next_keepalive_time)
+		{
+			MSG_WriteByte(&cl_ghost.conn->message, clc_nop);
+			NetConn_Ghost_Flush();
+			cl_ghost.next_keepalive_time = realtime + 15.0;
+		}
+		else if (cl_ghost.conn->sendMessageLength > 0 || cl_ghost.conn->message.cursize > 0)
+		{
+			NetConn_Ghost_Flush();
+		}
+	}
+}
+
+// Temporary reply target when someone not in cl_friends sends us an ftell via Relay_
+static char ftell_adhoc_nick[64];
+static int ftell_adhoc_slot = 0;
+static char ftell_adhoc_server[128];
+static double ftell_adhoc_time = 0.0;
+
+// Chat-mode (messagemode_ftell) target cycling state
+typedef struct ftell_chat_target_s
+{
+	int friend_idx; // >= 0 for cl_friends_list[idx], -1 for ad-hoc incoming relay sender
+	char nick[64];
+}
+ftell_chat_target_t;
+
+static ftell_chat_target_t ftell_chat_targets[MAX_FRIENDS + 1];
+static int ftell_chat_target_count = 0;
+static int ftell_chat_target_cur = 0;
+
+static qboolean NetConn_Friends_LocalRelayValid(int slot, const char *srv, double ts)
+{
+	if (slot <= 0 || !srv || !srv[0] || ts <= 0.0)
+		return false;
+	if (cls.state != ca_connected || !cls.netcon)
+		return false;
+	if (strcmp(cls.netcon->address, srv) != 0)
+		return false;
+	if ((realtime - ts) > max(15.0, cl_friends_relay_timeout.value))
+		return false;
+	return true;
+}
+
+static void NetConn_Friends_SendToFriend(cl_friend_t *friend_entry, const char *msg)
+{
+	if (!friend_entry || !msg || !msg[0])
+		return;
+
+	friend_entry->last_chat_time = realtime;
+
+	// If this friend already has an active Relay_ ghost sitting on OUR current server,
+	// reply directly through their ghost without spawning a second ghost connection!
+	if (NetConn_Friends_LocalRelayValid(friend_entry->local_relay_slot, friend_entry->local_relay_server, friend_entry->local_relay_time))
+	{
+		char localcmd[768];
+		dpsnprintf(localcmd, sizeof(localcmd), "cmd tell #%d %s\n", friend_entry->local_relay_slot, msg);
+		Cbuf_AddText(localcmd);
+		friend_entry->local_relay_time = realtime;
+		return;
+	}
+
+	// If we are already connected to the exact same server, just use normal local tell!
+	if (cls.state == ca_connected && cls.netcon && !strcmp(cls.netcon->address, friend_entry->server_cname))
+	{
+		char localcmd[768];
+		if (strchr(friend_entry->nick, ' '))
+			dpsnprintf(localcmd, sizeof(localcmd), "cmd tell \"%s\" %s\n", friend_entry->nick, msg);
+		else
+			dpsnprintf(localcmd, sizeof(localcmd), "cmd tell %s %s\n", friend_entry->nick, msg);
+		Cbuf_AddText(localcmd);
+		return;
+	}
+
+	// Reuse active ghost connection if already connected to the same server
+	if (cl_ghost.state != GHOST_IDLE && !strcmp(cl_ghost.server_cname, friend_entry->server_cname))
+	{
+		if (strcasecmp(cl_ghost.target_nick, friend_entry->nick) != 0)
+		{
+			strlcpy(cl_ghost.target_nick, friend_entry->nick, sizeof(cl_ghost.target_nick));
+			cl_ghost.target_slot = 0;
+		}
+		if (cl_ghost.state == GHOST_READY)
+		{
+			NetConn_Ghost_SendTell(msg);
+			return;
+		}
+		if (cl_ghost.queue_count < GHOST_MAX_QUEUE)
+			strlcpy(cl_ghost.queue[cl_ghost.queue_count++], msg, sizeof(cl_ghost.queue[0]));
+		return;
+	}
+
+	// Open a new ghost connection to the friend's server and queue the message
+	if (NetConn_Ghost_Connect(friend_entry->server_cname, friend_entry->server_name, friend_entry->nick))
+	{
+		strlcpy(cl_ghost.queue[0], msg, sizeof(cl_ghost.queue[0]));
+		cl_ghost.queue_count = 1;
+	}
+}
+
+void NetConn_Friends_OnLocalPrint(const char *text)
+{
+	const char *body = text;
+	char clean[1024];
+	const char *tells_pos;
+	const char *sender_start;
+	const char *hash_pos;
+	char sender_nick[64];
+	const char *real_nick;
+	int slot = 0;
+	int i;
+
+	if (!text || text[0] != '\x01' || cls.state != ca_connected || !cls.netcon)
+		return;
+
+	body++;
+	COM_StringDecolorize(body, 0, clean, sizeof(clean), TRUE);
+
+	// Match Rexuiz incoming private tell: "* <sender>#<slot> tells you: <msg>"
+	tells_pos = strstr(clean, " tells you:");
+	if (!tells_pos)
+		return;
+
+	sender_start = clean;
+	if (sender_start[0] == '*' && sender_start[1] == ' ')
+		sender_start += 2;
+	if (sender_start >= tells_pos)
+		return;
+
+	// Locate #<slot> immediately before " tells you:"
+	hash_pos = tells_pos;
+	while (hash_pos > sender_start && *(hash_pos - 1) >= '0' && *(hash_pos - 1) <= '9')
+		hash_pos--;
+	if (hash_pos > sender_start && *(hash_pos - 1) == '#')
+	{
+		slot = atoi(hash_pos);
+		hash_pos--;
+	}
+	else
+	{
+		hash_pos = tells_pos;
+	}
+
+	{
+		size_t nlen = (size_t)(hash_pos - sender_start);
+		if (nlen == 0)
+			return;
+		if (nlen >= sizeof(sender_nick))
+			nlen = sizeof(sender_nick) - 1;
+		memcpy(sender_nick, sender_start, nlen);
+		sender_nick[nlen] = 0;
+	}
+
+	// Strip known relay prefixes ("Relay_", "[Relay] ", or custom cl_friends_relay_prefix)
+	real_nick = sender_nick;
+	{
+		char pref_clean[64];
+		size_t plen;
+		COM_StringDecolorize(cl_friends_relay_prefix.string, 0, pref_clean, sizeof(pref_clean), TRUE);
+		plen = strlen(pref_clean);
+		if (plen > 0 && !strncasecmp(sender_nick, pref_clean, plen))
+			real_nick = sender_nick + plen;
+		else if (!strncasecmp(sender_nick, "Relay_", 6))
+			real_nick = sender_nick + 6;
+		else if (!strncasecmp(sender_nick, "[Relay] ", 8))
+			real_nick = sender_nick + 8;
+		else
+			return; // Not a relay tell; don't hijack ftell targets for normal local tells
+	}
+	if (!real_nick[0])
+		return;
+
+	NetConn_Friends_SyncConfig();
+	for (i = 0; i < cl_friends_count; i++)
+	{
+		if (!strcasecmp(cl_friends_list[i].nick, real_nick))
+		{
+			cl_friends_list[i].last_chat_time = realtime;
+			cl_friends_list[i].local_relay_slot = slot;
+			strlcpy(cl_friends_list[i].local_relay_server, cls.netcon->address, sizeof(cl_friends_list[i].local_relay_server));
+			cl_friends_list[i].local_relay_time = realtime;
+			// Clear ad-hoc if this sender is already a tracked friend
+			if (!strcasecmp(ftell_adhoc_nick, real_nick))
+				ftell_adhoc_nick[0] = 0;
+			return;
+		}
+	}
+
+	// Sender is not in cl_friends yet: record as ad-hoc MRU reply target!
+	strlcpy(ftell_adhoc_nick, real_nick, sizeof(ftell_adhoc_nick));
+	ftell_adhoc_slot = slot;
+	strlcpy(ftell_adhoc_server, cls.netcon->address, sizeof(ftell_adhoc_server));
+	ftell_adhoc_time = realtime;
+}
+
+qboolean NetConn_Friends_ChatModeStart(void)
+{
+	int ordered[MAX_FRIENDS];
+	int online_count, i;
+	qboolean has_adhoc;
+
+	NetConn_Friends_SyncConfig();
+	if (serverlist_cachecount > 0)
+		NetConn_Friends_ScanAllCached();
+
+	online_count = NetConn_Friends_GetOrderedOnline(ordered, MAX_FRIENDS);
+	has_adhoc = (ftell_adhoc_nick[0] != 0) && NetConn_Friends_LocalRelayValid(ftell_adhoc_slot, ftell_adhoc_server, ftell_adhoc_time);
+
+	ftell_chat_target_count = 0;
+	ftell_chat_target_cur = 0;
+
+	// Insert ad-hoc incoming relay sender in MRU position if newer than top online friend
+	if (has_adhoc && (online_count == 0 || ftell_adhoc_time >= cl_friends_list[ordered[0]].last_chat_time))
+	{
+		ftell_chat_targets[ftell_chat_target_count].friend_idx = -1;
+		strlcpy(ftell_chat_targets[ftell_chat_target_count].nick, ftell_adhoc_nick, sizeof(ftell_chat_targets[0].nick));
+		ftell_chat_target_count++;
+		has_adhoc = false;
+	}
+
+	for (i = 0; i < online_count && ftell_chat_target_count < MAX_FRIENDS; i++)
+	{
+		int idx = ordered[i];
+		ftell_chat_targets[ftell_chat_target_count].friend_idx = idx;
+		strlcpy(ftell_chat_targets[ftell_chat_target_count].nick, cl_friends_list[idx].nick, sizeof(ftell_chat_targets[0].nick));
+		ftell_chat_target_count++;
+	}
+
+	if (has_adhoc && ftell_chat_target_count < MAX_FRIENDS + 1)
+	{
+		ftell_chat_targets[ftell_chat_target_count].friend_idx = -1;
+		strlcpy(ftell_chat_targets[ftell_chat_target_count].nick, ftell_adhoc_nick, sizeof(ftell_chat_targets[0].nick));
+		ftell_chat_target_count++;
+	}
+
+	return ftell_chat_target_count > 0;
+}
+
+void NetConn_Friends_ChatModeCycle(void)
+{
+	if (ftell_chat_target_count <= 1)
+		return;
+	ftell_chat_target_cur = (ftell_chat_target_cur + 1) % ftell_chat_target_count;
+}
+
+const char *NetConn_Friends_ChatModePrompt(void)
+{
+	static char prompt[96];
+	if (ftell_chat_target_count <= 0 || ftell_chat_target_cur < 0 || ftell_chat_target_cur >= ftell_chat_target_count)
+		return "ftell: ";
+	dpsnprintf(prompt, sizeof(prompt), "ftell %s: ", ftell_chat_targets[ftell_chat_target_cur].nick);
+	return prompt;
+}
+
+void NetConn_Friends_ChatModeSend(const char *msg)
+{
+	ftell_chat_target_t *t;
+	if (!msg || !msg[0] || ftell_chat_target_count <= 0 || ftell_chat_target_cur < 0 || ftell_chat_target_cur >= ftell_chat_target_count)
+		return;
+
+	t = &ftell_chat_targets[ftell_chat_target_cur];
+	if (t->friend_idx >= 0 && t->friend_idx < cl_friends_count)
+	{
+		NetConn_Friends_SendToFriend(&cl_friends_list[t->friend_idx], msg);
+	}
+	else if (t->friend_idx == -1 && NetConn_Friends_LocalRelayValid(ftell_adhoc_slot, ftell_adhoc_server, ftell_adhoc_time))
+	{
+		char localcmd[768];
+		dpsnprintf(localcmd, sizeof(localcmd), "cmd tell #%d %s\n", ftell_adhoc_slot, msg);
+		Cbuf_AddText(localcmd);
+		ftell_adhoc_time = realtime;
+	}
+	else
+	{
+		Con_Printf("^1[ftell]^7 %s is no longer reachable.\n", t->nick);
+	}
+}
+
+static void Net_FTell_f(void)
+{
+	const char *target_arg;
+	char msg[512];
+	cl_friend_t *friend_entry = NULL;
+	int i, target_num = 0;
+
+	if (Cmd_Argc() < 3)
+	{
+		Con_Print("usage: ftell <#|f#|nick> <message>\n");
+		return;
+	}
+
+	NetConn_Friends_SyncConfig();
+	if (serverlist_cachecount > 0)
+		NetConn_Friends_ScanAllCached();
+
+	target_arg = Cmd_Argv(1);
+	{
+		const char *nump = target_arg;
+		if (nump[0] == 'f' || nump[0] == 'F')
+			nump++;
+		if (nump[0] >= '0' && nump[0] <= '9')
+			target_num = atoi(nump);
+	}
+
+	if (target_num > 0)
+	{
+		int ordered[MAX_FRIENDS];
+		int online_count = NetConn_Friends_GetOrderedOnline(ordered, MAX_FRIENDS);
+		qboolean has_adhoc = (ftell_adhoc_nick[0] != 0) && NetConn_Friends_LocalRelayValid(ftell_adhoc_slot, ftell_adhoc_server, ftell_adhoc_time);
+
+		if (target_num == 1 && has_adhoc && (online_count == 0 || ftell_adhoc_time >= cl_friends_list[ordered[0]].last_chat_time))
+		{
+			char localcmd[768];
+			msg[0] = 0;
+			for (i = 2; i < Cmd_Argc(); i++)
+			{
+				if (i > 2)
+					strlcat(msg, " ", sizeof(msg));
+				strlcat(msg, Cmd_Argv(i), sizeof(msg));
+			}
+			if (msg[0])
+			{
+				dpsnprintf(localcmd, sizeof(localcmd), "cmd tell #%d %s\n", ftell_adhoc_slot, msg);
+				Cbuf_AddText(localcmd);
+				ftell_adhoc_time = realtime;
+			}
+			return;
+		}
+		if (target_num >= 1 && target_num <= online_count)
+			friend_entry = &cl_friends_list[ordered[target_num - 1]];
+	}
+	else
+	{
+		char clean_arg[64];
+		COM_StringDecolorize(target_arg, 0, clean_arg, sizeof(clean_arg), TRUE);
+		for (i = 0; i < cl_friends_count; i++)
+		{
+			qboolean reachable = cl_friends_list[i].online ||
+				NetConn_Friends_LocalRelayValid(cl_friends_list[i].local_relay_slot, cl_friends_list[i].local_relay_server, cl_friends_list[i].local_relay_time);
+			if (reachable && !strcasecmp(cl_friends_list[i].nick, clean_arg))
+			{
+				friend_entry = &cl_friends_list[i];
+				break;
+			}
+		}
+	}
+
+	if (!friend_entry)
+	{
+		Con_Printf("^1[ftell]^7 Online friend '%s' not found. Run 'friends' to list online friends.\n", target_arg);
+		return;
+	}
+
+	// Reassemble message from argv(2..argc-1)
+	msg[0] = 0;
+	for (i = 2; i < Cmd_Argc(); i++)
+	{
+		if (i > 2)
+			strlcat(msg, " ", sizeof(msg));
+		strlcat(msg, Cmd_Argv(i), sizeof(msg));
+	}
+	if (!msg[0])
+		return;
+
+	NetConn_Friends_SendToFriend(friend_entry, msg);
+}
+
+static void Net_FTellClose_f(void)
+{
+	if (cl_ghost.state == GHOST_IDLE)
+	{
+		Con_Print("[ftell] No active relay connection.\n");
+		return;
+	}
+	NetConn_Ghost_Close("closed by user");
+}
+
+static void Net_FTellStatus_f(void)
+{
+	static const char *statenames[] = { "idle", "challenge", "connecting", "signon1", "signon2", "spawning", "ready" };
+	if (cl_ghost.state == GHOST_IDLE)
+	{
+		Con_Print("[ftell] Relay is idle.\n");
+		return;
+	}
+	Con_Printf("[ftell] State: %s | Server: %s (%s) | Target: %s (slot #%d) | Timeout in %.0fs\n",
+		statenames[cl_ghost.state], cl_ghost.server_name, cl_ghost.server_cname,
+		cl_ghost.target_nick, cl_ghost.target_slot, max(0.0, cl_ghost.idle_deadline - realtime));
+}
+
+//=============================================================================
+// Persistent Foes (engine-level chat muting across restarts and servers)
+//=============================================================================
+
+#define MAX_FOES 128
+static char cl_foes_list[MAX_FOES][64];
+static int cl_foes_count = 0;
+static char foes_last_cvar[MAX_INPUTLINE];
+
+static void NetConn_Foes_SyncConfig(void)
+{
+	const char *p;
+	char token[MAX_INPUTLINE];
+	char clean[64];
+	int i;
+
+	Cvar_LockThreadMutex();
+	if (!strcmp(foes_last_cvar, cl_foes.string))
+	{
+		Cvar_UnlockThreadMutex();
+		return;
+	}
+	strlcpy(foes_last_cvar, cl_foes.string, sizeof(foes_last_cvar));
+	p = foes_last_cvar;
+	Cvar_UnlockThreadMutex();
+
+	cl_foes_count = 0;
+	while (cl_foes_count < MAX_FOES && COM_ParseToken_Console(&p, token, sizeof(token)))
+	{
+		qboolean dup = false;
+		COM_StringDecolorize(token, 0, clean, sizeof(clean), TRUE);
+		if (!clean[0])
+			continue;
+		for (i = 0; i < cl_foes_count; i++)
+		{
+			if (!strcasecmp(cl_foes_list[i], clean))
+			{
+				dup = true;
+				break;
+			}
+		}
+		if (!dup)
+			strlcpy(cl_foes_list[cl_foes_count++], clean, sizeof(cl_foes_list[0]));
+	}
+}
+
+qboolean NetConn_Foes_ShouldMutePrint(const char *text)
+{
+	char clean[1024];
+	int i;
+
+	if (!text || text[0] != '\x01')
+		return false;
+
+	NetConn_Foes_SyncConfig();
+	if (cl_foes_count == 0)
+		return false;
+
+	COM_StringDecolorize(text + 1, 0, clean, sizeof(clean), TRUE);
+	if (!clean[0])
+		return false;
+
+	for (i = 0; i < cl_foes_count; i++)
+	{
+		const char *foe = cl_foes_list[i];
+		size_t flen = strlen(foe);
+		const char *p;
+
+		if (flen == 0)
+			continue;
+
+		// Public say or spectator/team chat: "Foe#1: ...", "Foe: ...", "(Foe#1) ...", "(Foe) ..."
+		if (NetConn_Ghost_IsTargetSay(clean, foe))
+			return true;
+
+		// Emote "/me": " * Foe#1 ..." or "* Foe#1 ..."
+		p = clean;
+		if (p[0] == ' ' && p[1] == '*' && p[2] == ' ')
+			p += 3;
+		else if (p[0] == '*' && p[1] == ' ')
+			p += 2;
+		else
+			p = NULL;
+
+		if (p)
+		{
+			// Strip optional Relay_ / [Relay] prefix for incoming relay tells from a foe
+			if (!strncasecmp(p, "Relay_", 6))
+				p += 6;
+			else if (!strncasecmp(p, "[Relay] ", 8))
+				p += 8;
+
+			if (!strncasecmp(p, foe, flen))
+			{
+				const char *q = p + flen;
+				if (*q == '#')
+				{
+					q++;
+					while (*q >= '0' && *q <= '9')
+						q++;
+				}
+				if (*q == ' ' || *q == ':')
+					return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+static void Net_Foes_f(void)
+{
+	int i;
+	NetConn_Foes_SyncConfig();
+	if (cl_foes_count == 0)
+	{
+		Con_Print("No muted foes. Use 'foe_add <nick|#number>' or set cl_foes.\n");
+		return;
+	}
+	Con_Printf("Muted foes (%d):\n", cl_foes_count);
+	for (i = 0; i < cl_foes_count; i++)
+		Con_Printf("  ^1%d^7  %s\n", i + 1, cl_foes_list[i]);
+}
+
+static void Net_FoeAdd_f(void)
+{
+	char clean[64];
+	char newval[MAX_INPUTLINE];
+	const char *nick;
+	int i;
+
+	if (Cmd_Argc() < 2)
+	{
+		Con_Print("usage: foe_add <nick|#number>\n");
+		return;
+	}
+
+	nick = Cmd_Argv(1);
+	if (nick[0] == '#')
+	{
+		int num = nick[1] ? atoi(nick + 1) : (Cmd_Argc() >= 3 ? atoi(Cmd_Argv(2)) : 0);
+		if (num < 1 || num > friend_discovered_count)
+		{
+			Con_Printf("No player #%d. Run 'friend_players' first to list online players.\n", num);
+			return;
+		}
+		strlcpy(clean, friend_discovered_players[num - 1].nick_clean, sizeof(clean));
+	}
+	else
+	{
+		COM_StringDecolorize(nick, 0, clean, sizeof(clean), TRUE);
+	}
+	if (!clean[0])
+		return;
+
+	NetConn_Foes_SyncConfig();
+	for (i = 0; i < cl_foes_count; i++)
+	{
+		if (!strcasecmp(cl_foes_list[i], clean))
+		{
+			Con_Printf("Player '%s' is already in cl_foes.\n", clean);
+			return;
+		}
+	}
+
+	if (strchr(clean, ' ') || strchr(clean, ';') || strchr(clean, '\t'))
+		dpsnprintf(newval, sizeof(newval), "%s%s\"%s\"", cl_foes.string, cl_foes.string[0] ? " " : "", clean);
+	else
+		dpsnprintf(newval, sizeof(newval), "%s%s%s", cl_foes.string, cl_foes.string[0] ? " " : "", clean);
+
+	Cvar_SetQuick(&cl_foes, newval);
+	NetConn_Foes_SyncConfig();
+	Con_Printf("Muted foe '%s'.\n", clean);
+}
+
+static void Net_FoeRemove_f(void)
+{
+	char clean[64];
+	char newval[MAX_INPUTLINE];
+	int i;
+	qboolean found = false;
+
+	if (Cmd_Argc() < 2)
+	{
+		Con_Print("usage: foe_remove <nick>\n");
+		return;
+	}
+
+	COM_StringDecolorize(Cmd_Argv(1), 0, clean, sizeof(clean), TRUE);
+	NetConn_Foes_SyncConfig();
+	newval[0] = 0;
+
+	for (i = 0; i < cl_foes_count; i++)
+	{
+		if (!strcasecmp(cl_foes_list[i], clean))
+		{
+			found = true;
+			continue;
+		}
+		if (newval[0])
+			strlcat(newval, " ", sizeof(newval));
+		if (strchr(cl_foes_list[i], ' ') || strchr(cl_foes_list[i], ';'))
+		{
+			strlcat(newval, "\"", sizeof(newval));
+			strlcat(newval, cl_foes_list[i], sizeof(newval));
+			strlcat(newval, "\"", sizeof(newval));
+		}
+		else
+			strlcat(newval, cl_foes_list[i], sizeof(newval));
+	}
+
+	if (!found)
+	{
+		Con_Printf("Foe '%s' not found in cl_foes.\n", clean);
+		return;
+	}
+
+	Cvar_SetQuick(&cl_foes, newval);
+	NetConn_Foes_SyncConfig();
+	Con_Printf("Unmuted foe '%s'.\n", clean);
+}
 #endif
 
 void NetConn_Init(void)
@@ -4173,6 +5986,18 @@ void NetConn_Init(void)
 	Cmd_AddCommand("net_slist", Net_Slist_f, "query dp master servers and print all server information");
 	Cmd_AddCommand("net_slistqw", Net_SlistQW_f, "query qw master servers and print all server information");
 	Cmd_AddCommand("net_refresh", Net_Refresh_f, "query dp master servers and refresh all server information");
+	Cmd_AddCommand("friends", Net_Friends_f, "list tracked friends and the servers they are currently on");
+	Cmd_AddCommand("friend_players", Net_FriendPlayers_f, "list all online human players across cached servers with #numbers for friend_add #<n>");
+	Cmd_AddCommand("friend_add", Net_FriendAdd_f, "add a player nickname (or #number from friend_players) to the friend monitor list");
+	Cmd_AddCommand("friend_remove", Net_FriendRemove_f, "remove a player nickname from the friend monitor list");
+	Cmd_AddCommand("friend_scan", Net_FriendScan_f, "immediately refresh the server list and scan for friends");
+	Cmd_AddCommand("friend_join", Net_FriendJoin_f, "connect to an online friend's server by f# index");
+	Cmd_AddCommand("ftell", Net_FTell_f, "send a cross-server private tell to an online friend via ghost relay");
+	Cmd_AddCommand("ftell_close", Net_FTellClose_f, "close the active cross-server ftell relay connection");
+	Cmd_AddCommand("ftell_status", Net_FTellStatus_f, "show status of the active cross-server ftell relay connection");
+	Cmd_AddCommand("foes", Net_Foes_f, "list all muted foes in cl_foes");
+	Cmd_AddCommand("foe_add", Net_FoeAdd_f, "add a player nickname (or #number from friend_players) to the persistent mute list (cl_foes)");
+	Cmd_AddCommand("foe_remove", Net_FoeRemove_f, "remove a player nickname from the persistent mute list (cl_foes)");
 #endif
 	Cmd_AddCommand("heartbeat", Net_Heartbeat_f, "send a heartbeat to the master server (updates your server information)");
 	Cvar_RegisterVariable(&net_test);
@@ -4187,6 +6012,14 @@ void NetConn_Init(void)
 	Cvar_RegisterVariable(&net_slist_maxtries);
 	Cvar_RegisterVariable(&net_slist_favorites);
 	Cvar_RegisterVariable(&net_slist_extra);
+#ifdef CONFIG_MENU
+	Cvar_RegisterVariable(&cl_friends);
+	Cvar_RegisterVariable(&cl_foes);
+	Cvar_RegisterVariable(&cl_friends_interval);
+	Cvar_RegisterVariable(&cl_friends_alert);
+	Cvar_RegisterVariable(&cl_friends_relay_timeout);
+	Cvar_RegisterVariable(&cl_friends_relay_prefix);
+#endif
 	Cvar_RegisterVariable(&net_slist_pause);
 	if(LHNET_DefaultDSCP(-1) >= 0) // register cvar only if supported
 		Cvar_RegisterVariable(&net_tos_dscp);
@@ -4257,6 +6090,7 @@ void NetConn_Init(void)
 void NetConn_Shutdown(void)
 {
 #ifdef CONFIG_MENU
+	NetConn_Ghost_Close(NULL);
 	if (masterlist_resolve_thread)
 	{
 		Thread_WaitThread(masterlist_resolve_thread, 0);
