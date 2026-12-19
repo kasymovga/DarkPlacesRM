@@ -480,6 +480,7 @@ void DP_Discord_Start(void) {
 
 void DP_Discord_SetStatus(const char *details, const char *state, const char *party) {
 	int i;
+	if (!discord_thread) return;
 	Thread_LockMutex(discord_mutex);
 	if (details[0]) {
 		strlcpy(discord_activity_update_details, details, sizeof(discord_activity_update_details));
