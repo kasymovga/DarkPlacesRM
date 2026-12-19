@@ -3955,6 +3955,11 @@ void CL_ParseServerMessage(void)
 
 			case svc_print:
 				temp = MSG_ReadString(&cl_message, cl_readstring, sizeof(cl_readstring));
+#ifdef CONFIG_MENU
+				if (NetConn_Foes_ShouldMutePrint(temp))
+					break;
+				NetConn_Friends_OnLocalPrint(temp);
+#endif
 				if (CL_ExaminePrintString(temp)) // look for anything interesting like player IP addresses or ping reports
 					CSQC_AddPrintText(temp);	//[515]: csqc
 				break;

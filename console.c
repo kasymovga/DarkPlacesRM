@@ -705,6 +705,26 @@ static void Con_MessageMode2_f (void)
 	}
 }
 
+#ifdef CONFIG_MENU
+static void Con_MessageModeFTell_f (void)
+{
+	if (!NetConn_Friends_ChatModeStart())
+	{
+		Con_Print("^3[ftell]^7 No online friends to message.\n");
+		return;
+	}
+	key_dest = key_message;
+	chat_mode = DP_CHAT_MODE_FTELL;
+	chat_bufferlen = chat_cursor = 0;
+	chat_buffer[0] = 0;
+	if (Cmd_Argc() > 1)
+	{
+		dpsnprintf(chat_buffer, sizeof(chat_buffer), "%s ", Cmd_Args());
+		chat_bufferlen = chat_cursor = (unsigned int)strlen(chat_buffer);
+	}
+}
+#endif
+
 /*
 ================
 Con_CommandMode_f
@@ -871,6 +891,9 @@ void Con_Init (void)
 	Cmd_AddCommand ("toggleconsole", Con_ToggleConsole_f, "opens or closes the console");
 	Cmd_AddCommand ("messagemode", Con_MessageMode_f, "input a chat message to say to everyone");
 	Cmd_AddCommand ("messagemode2", Con_MessageMode2_f, "input a chat message to say to only your team");
+#ifdef CONFIG_MENU
+	Cmd_AddCommand ("messagemode_ftell", Con_MessageModeFTell_f, "input a cross-server ftell message to an online friend (press again or Tab to cycle friends)");
+#endif
 	Cmd_AddCommand ("commandmode", Con_CommandMode_f, "input a console command");
 	#endif
 	Cmd_AddCommand ("clear", Con_Clear_f, "clear console history");
@@ -1840,6 +1863,11 @@ void Con_DrawNotify (void)
             case DP_CHAT_MODE_SAYTEAM:
                 prefix = "say_team:";
                 break;
+#ifdef CONFIG_MENU
+            case DP_CHAT_MODE_FTELL:
+                prefix = NetConn_Friends_ChatModePrompt();
+                break;
+#endif
         }
         // Added by Izy (izy from izysoftware.com)
         if(chat_bufferlen == chat_cursor)

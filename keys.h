@@ -371,7 +371,8 @@ typedef enum
 {
     DP_CHAT_MODE_COMMAND,
     DP_CHAT_MODE_SAY,
-    DP_CHAT_MODE_SAYTEAM
+    DP_CHAT_MODE_SAYTEAM,
+    DP_CHAT_MODE_FTELL
 } dp_chat_mode_t; /* Added by Izy (izy from izysoftware.com) */
 extern dp_chat_mode_t chat_mode;
 extern char chat_buffer[MAX_INPUTLINE];
