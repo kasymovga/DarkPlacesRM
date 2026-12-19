@@ -127,13 +127,6 @@ typedef struct viddef_s
 
 	viddef_support_t support;
 
-	// in RENDERPATH_SOFT this is a 32bpp native-endian ARGB framebuffer
-	// (native-endian ARGB meaning that in little endian it is BGRA bytes,
-	//  in big endian it is ARGB byte order, the format is converted during
-	//  blit to the window)
-	unsigned int *softpixels;
-	unsigned int *softdepthpixels;
-
 	int forcetextype; // always use GL_BGRA for D3D, always use GL_RGBA for GLES, etc
 } viddef_t;
 

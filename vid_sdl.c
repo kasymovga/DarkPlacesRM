@@ -97,7 +97,6 @@ static SDL_WindowFlags window_flags;
 static int window_flags;
 #endif
 static cvar_t vid_sdl_use_scancodes = {CVAR_SAVE, "vid_sdl_use_scancodes", "1", "use SDL scancodes instead of keycodes"};
-static SDL_Surface *vid_softsurface;
 static vid_mode_t desktop_mode;
 
 /////////////////////////
@@ -610,11 +609,7 @@ static int MapScancode( unsigned int sdlscancode )
 
 qboolean VID_HasScreenKeyboardSupport(void)
 {
-#ifdef DP_SDL3
-	return SDL_HasScreenKeyboardSupport() != false;
-#else
-	return SDL_HasScreenKeyboardSupport() != SDL_FALSE;
-#endif
+	return SDL_HasScreenKeyboardSupport();
 }
 
 void VID_ShowKeyboard(qboolean show)
@@ -622,37 +617,32 @@ void VID_ShowKeyboard(qboolean show)
 	if (!SDL_HasScreenKeyboardSupport())
 		return;
 
-#ifdef DP_SDL3
-	if (!window)
-		return;
 	if (show)
 	{
+#ifdef DP_SDL3
 		if (!SDL_TextInputActive(window))
 			SDL_StartTextInput(window);
-	}
-	else
-	{
-		if (SDL_TextInputActive(window))
-			SDL_StopTextInput(window);
-	}
 #else
-	if (show)
-	{
 		if (!SDL_IsTextInputActive())
 			SDL_StartTextInput();
+#endif
 	}
 	else
 	{
+#ifdef DP_SDL3
+		if (SDL_TextInputActive(window))
+			SDL_StopTextInput(window);
+#else
 		if (SDL_IsTextInputActive())
 			SDL_StopTextInput();
-	}
 #endif
+	}
 }
 
 qboolean VID_ShowingKeyboard(void)
 {
 #ifdef DP_SDL3
-	return window ? (SDL_TextInputActive(window) != false) : false;
+	return SDL_TextInputActive(window) != 0;
 #else
 	return SDL_IsTextInputActive() != 0;
 #endif
@@ -1083,16 +1073,6 @@ void Sys_SendKeyEvents( void )
 						vid.height = event.window.data2;
 						win_half_width = vid.width >> 1;
 						win_half_height = vid.height >> 1;
-						if (vid_softsurface)
-						{
-							SDL_DestroySurface(vid_softsurface);
-							vid_softsurface = SDL_CreateSurface(vid.width, vid.height, SDL_PIXELFORMAT_ARGB8888);
-							SDL_SetSurfaceBlendMode(vid_softsurface, SDL_BLENDMODE_NONE);
-							vid.softpixels = (unsigned int *)vid_softsurface->pixels;
-							if (vid.softdepthpixels)
-								free(vid.softdepthpixels);
-							vid.softdepthpixels = (unsigned int*)calloc(1, vid.width * vid.height * 4);
-						}
 #ifdef SDL_R_RESTART
 						if(!sdl_needs_restart)
 						{
@@ -1331,16 +1311,6 @@ void Sys_SendKeyEvents( void )
 						{
 							vid.width = event.window.data1;
 							vid.height = event.window.data2;
-							if (vid_softsurface)
-							{
-								SDL_FreeSurface(vid_softsurface);
-								vid_softsurface = SDL_CreateRGBSurface(SDL_SWSURFACE, vid.width, vid.height, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
-								SDL_SetSurfaceBlendMode(vid_softsurface, SDL_BLENDMODE_NONE);
-								vid.softpixels = (unsigned int *)vid_softsurface->pixels;
-								if (vid.softdepthpixels)
-									free(vid.softdepthpixels);
-								vid.softdepthpixels = (unsigned int*)calloc(1, vid.width * vid.height * 4);
-							}
 #ifdef SDL_R_RESTART
 							// better not call R_Modules_Restart from here directly, as this may wreak havoc...
 							// so, let's better queue it for next frame
@@ -2583,8 +2553,6 @@ static qboolean VID_InitModeGL(viddef_mode_t *mode)
 		VID_Shutdown();
 		return false;
 	}
-	vid_softsurface = NULL;
-	vid.softpixels = NULL;
 	SDL_GL_SetSwapInterval(vid_vsync.integer != 0);
 	vid_usingvsync = (vid_vsync.integer != 0);
 	gl_platform = "SDL";
@@ -2629,18 +2597,6 @@ void VID_Shutdown (void)
 	VID_EnableJoystick(false);
 	VID_SetMouse(false, false, false);
 	VID_RestoreSystemGamma();
-	if (vid_softsurface)
-#ifdef DP_SDL3
-		SDL_DestroySurface(vid_softsurface);
-#else
-		SDL_FreeSurface(vid_softsurface);
-#endif
-	vid_softsurface = NULL;
-	vid.softpixels = NULL;
-	if (vid.softdepthpixels)
-		free(vid.softdepthpixels);
-	vid.softdepthpixels = NULL;
-
 #ifdef DP_SDL3
 	if (context)
 	{
