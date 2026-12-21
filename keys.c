@@ -1260,6 +1260,12 @@ Key_Message (int key, int ascii, qboolean down)
 			case DP_CHAT_MODE_SAYTEAM:
 				Cmd_ForwardStringToServer(va(vabuf, sizeof(vabuf), "%s %s", "say_team", chat_buffer));
 				break;
+#ifdef CONFIG_MENU
+			case DP_CHAT_MODE_FTELL:
+				if (chat_buffer[0])
+					NetConn_Friends_ChatModeSend(chat_buffer);
+				break;
+#endif
 		}
 
 		key_dest = key_game;
@@ -1276,6 +1282,25 @@ Key_Message (int key, int ascii, qboolean down)
         Key_Message_Reset_All_Modifiers(); // Izy
 		return;
 	}
+
+#ifdef CONFIG_MENU
+	if (chat_mode == DP_CHAT_MODE_FTELL)
+	{
+		if (key == K_TAB)
+		{
+			NetConn_Friends_ChatModeCycle();
+			return;
+		}
+		if (key >= 0 && key < MAX_KEYS && keybindings[0][key] && !strcasecmp(keybindings[0][key], "messagemode_ftell"))
+		{
+			if (ascii == 0 || (chat_bufferlen == 0 && !keydown[K_SHIFT]))
+			{
+				NetConn_Friends_ChatModeCycle();
+				return;
+			}
+		}
+	}
+#endif
 
 	// delete char before cursor
 	if (key == K_BACKSPACE) // Added by Izy (izy from izysoftware.com)

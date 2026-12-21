@@ -92,6 +92,9 @@ cvar_t scr_stipple = {0, "scr_stipple", "0", "interlacing-like stippling of the 
 cvar_t scr_refresh = {0, "scr_refresh", "1", "allows you to completely shut off rendering for benchmarking purposes"};
 cvar_t scr_screenshot_name_in_mapdir = {CVAR_SAVE, "scr_screenshot_name_in_mapdir", "0", "if set to 1, screenshots are placed in a subdirectory named like the map they are from"};
 cvar_t shownetgraph = {CVAR_SAVE, "shownetgraph", "0", "shows a graph of packet sizes and other information, 0 = off, 1 = show client netgraph, 2 = show client and server netgraphs (when hosting a server)"};
+#ifdef CONFIG_MENU
+cvar_t cl_friends_hud = {CVAR_SAVE, "cl_friends_hud", "1", "shows a compact top-left HUD box of online friends (0 = off, 1 = show when friends online, 2 = always show)"};
+#endif
 cvar_t cl_demo_mousegrab = {0, "cl_demo_mousegrab", "0", "Allows reading the mouse input while playing demos. Useful for camera mods developed in csqc. (0: never, 1: always)"};
 cvar_t timedemo_screenshotframelist = {0, "timedemo_screenshotframelist", "", "when performing a timedemo, take screenshots of each frame in this space-separated list - example: 1 201 401"};
 cvar_t r_speeds_graph = {CVAR_SAVE, "r_speeds_graph", "0", "display a graph of renderer statistics "};
@@ -1404,6 +1407,9 @@ void CL_Screen_Init(void)
 	Cvar_RegisterVariable(&scr_stipple);
 	Cvar_RegisterVariable(&scr_refresh);
 	Cvar_RegisterVariable(&shownetgraph);
+#ifdef CONFIG_MENU
+	Cvar_RegisterVariable(&cl_friends_hud);
+#endif
 	Cvar_RegisterVariable(&cl_demo_mousegrab);
 	Cvar_RegisterVariable(&timedemo_screenshotframelist);
 	Cvar_RegisterVariable(&r_speeds_graph);
@@ -2107,6 +2113,87 @@ void R_ClearScreen(qboolean fogcolor)
 
 int r_stereo_side;
 
+#ifdef CONFIG_MENU
+static void SCR_DrawFriendsHUD(void)
+{
+	int i, online_count = 0, shown = 0;
+	int online_indices[8];
+	float px, py, panel_w, panel_h;
+	float font_size = 7.0f;
+	float row_h = 10.0f;
+	float header_h = 13.0f;
+	float pad = 5.0f;
+	char header[64];
+	char rows[8][128];
+	float max_chars = 18.0f;
+
+	if (!cl_friends_hud.integer || scr_con_current > 0 || r_letterbox.value != 0)
+		return;
+
+	online_count = NetConn_Friends_GetOrderedOnline(online_indices, 8);
+	shown = online_count;
+	// Count total online if more than 8
+	if (online_count == 8)
+	{
+		online_count = 0;
+		for (i = 0; i < cl_friends_count; i++)
+			if (cl_friends_list[i].online)
+				online_count++;
+	}
+
+	if (online_count == 0 && cl_friends_hud.integer < 2)
+		return;
+
+	if (online_count > 0)
+		dpsnprintf(header, sizeof(header), "FRIENDS ONLINE (%d)", online_count);
+	else
+		strlcpy(header, "FRIENDS (none online)", sizeof(header));
+
+	if ((float)strlen(header) > max_chars)
+		max_chars = (float)strlen(header);
+
+	for (i = 0; i < shown; i++)
+	{
+		const cl_friend_t *f = &cl_friends_list[online_indices[i]];
+		char srv_clean[64];
+		char srv_short[28];
+		char nick_clean[24];
+		char line_clean[128];
+
+		strlcpy(nick_clean, f->nick, sizeof(nick_clean));
+		COM_StringDecolorize(f->server_name, 0, srv_clean, sizeof(srv_clean), TRUE);
+		strlcpy(srv_short, srv_clean, sizeof(srv_short));
+
+		dpsnprintf(rows[i], sizeof(rows[i]), "^2f%d^7 %s%s ^5%s^7 (%s)",
+			i + 1,
+			nick_clean,
+			f->spectator ? " ^3[spec]^7" : "",
+			srv_short,
+			f->server_map);
+
+		COM_StringDecolorize(rows[i], 0, line_clean, sizeof(line_clean), TRUE);
+		if ((float)strlen(line_clean) > max_chars)
+			max_chars = (float)strlen(line_clean);
+	}
+
+	panel_w = bound(140.0f, max_chars * (font_size * 0.72f) + pad * 2.0f + 8.0f, min(360.0f, vid_conwidth.value - 16.0f));
+	panel_h = header_h + (shown > 0 ? (float)shown * row_h + pad : 2.0f);
+	px = 8.0f;
+	py = 8.0f;
+
+	// Dark translucent backing panel + subtle green accent bar
+	DrawQ_Fill(px, py, panel_w, panel_h, 0.05f, 0.07f, 0.10f, 0.72f, 0);
+	DrawQ_Fill(px, py, panel_w, 1.5f, 0.25f, 0.85f, 0.50f, 0.85f, 0);
+
+	DrawQ_String(px + pad, py + 3.5f, header, 0, font_size, font_size, 0.78f, 0.92f, 1.0f, 0.95f, 0, NULL, true, FONT_DEFAULT);
+
+	for (i = 0; i < shown; i++)
+	{
+		DrawQ_String(px + pad, py + header_h + (float)i * row_h, rows[i], 0, font_size, font_size, 0.95f, 0.95f, 0.95f, 0.95f, 0, NULL, false, FONT_DEFAULT);
+	}
+}
+#endif
+
 static void SCR_DrawScreen (void)
 {
 	Draw_Frame();
@@ -2254,6 +2341,9 @@ static void SCR_DrawScreen (void)
 		SCR_CheckDrawCenterString();
 	}
 	SCR_DrawNetGraph ();
+#ifdef CONFIG_MENU
+	SCR_DrawFriendsHUD ();
+#endif
 #ifdef CONFIG_VIDEO_CAPTURE
 	if (cl_capturevideo_game_only.integer && !R_Stereo_Active())
 		SCR_CaptureVideo();

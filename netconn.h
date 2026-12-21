@@ -473,6 +473,37 @@ void ServerList_QueryList(qboolean resetcache, qboolean querydp, qboolean queryq
 void NetConn_UpdateFavorites(void);
 /// called whenever net_slist_extra changes
 void NetConn_UpdateExtra(void);
+#define MAX_FRIENDS 64
+typedef struct cl_friend_s
+{
+	char nick[64];           // configured friend nick (color-stripped)
+	char matched_name[64];   // raw player name reported by server (with color codes)
+	qboolean online;
+	qboolean spectator;
+	qboolean seen_this_scan;
+	int score;
+	int ping;
+	char server_cname[128];
+	char server_name[128];
+	char server_map[64];
+	double last_seen;
+	double last_chat_time;
+	int local_relay_slot;
+	char local_relay_server[128];
+	double local_relay_time;
+}
+cl_friend_t;
+
+extern cl_friend_t cl_friends_list[MAX_FRIENDS];
+extern int cl_friends_count;
+
+int NetConn_Friends_GetOrderedOnline(int *out_indices, int max_out);
+qboolean NetConn_Friends_ChatModeStart(void);
+void NetConn_Friends_ChatModeCycle(void);
+const char *NetConn_Friends_ChatModePrompt(void);
+void NetConn_Friends_ChatModeSend(const char *msg);
+void NetConn_Friends_OnLocalPrint(const char *text);
+qboolean NetConn_Foes_ShouldMutePrint(const char *text);
 #endif
 
 #define MAX_CHALLENGES 128
