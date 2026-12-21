@@ -23,6 +23,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cl_dyntexture.h"
 #include "r_shadow.h"
 #include "polygon.h"
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define R_CULL_USE_NEON 1
+#endif
 #include "image.h"
 #include "ft2.h"
 #include "csprogs.h"
@@ -3537,8 +3541,53 @@ void GL_Init (void)
 }
 #endif
 
+#ifdef R_CULL_USE_NEON
+static inline int R_CullBoxPlanes_NEON(const vec3_t mins, const vec3_t maxs, int numplanes, const mplane_t *planes)
+{
+	int i = 0;
+	float32x4_t vminx = vdupq_n_f32(mins[0]), vmaxx = vdupq_n_f32(maxs[0]);
+	float32x4_t vminy = vdupq_n_f32(mins[1]), vmaxy = vdupq_n_f32(maxs[1]);
+	float32x4_t vminz = vdupq_n_f32(mins[2]), vmaxz = vdupq_n_f32(maxs[2]);
+	float32x4_t zero = vdupq_n_f32(0.0f);
+	for (; i + 4 <= numplanes; i += 4)
+	{
+		float32x4_t p0 = vld1q_f32(planes[i + 0].normal);
+		float32x4_t p1 = vld1q_f32(planes[i + 1].normal);
+		float32x4_t p2 = vld1q_f32(planes[i + 2].normal);
+		float32x4_t p3 = vld1q_f32(planes[i + 3].normal);
+		float32x4_t t0 = vtrn1q_f32(p0, p1);
+		float32x4_t t1 = vtrn2q_f32(p0, p1);
+		float32x4_t t2 = vtrn1q_f32(p2, p3);
+		float32x4_t t3 = vtrn2q_f32(p2, p3);
+		float32x4_t nx = vcombine_f32(vget_low_f32(t0), vget_low_f32(t2));
+		float32x4_t ny = vcombine_f32(vget_low_f32(t1), vget_low_f32(t3));
+		float32x4_t nz = vcombine_f32(vget_high_f32(t0), vget_high_f32(t2));
+		float32x4_t nd = vcombine_f32(vget_high_f32(t1), vget_high_f32(t3));
+		float32x4_t bx = vbslq_f32(vcltq_f32(nx, zero), vminx, vmaxx);
+		float32x4_t by = vbslq_f32(vcltq_f32(ny, zero), vminy, vmaxy);
+		float32x4_t bz = vbslq_f32(vcltq_f32(nz, zero), vminz, vmaxz);
+		float32x4_t dot = vfmaq_f32(vfmaq_f32(vmulq_f32(nx, bx), ny, by), nz, bz);
+		if (vmaxvq_u32(vcltq_f32(dot, nd)) != 0)
+			return true;
+	}
+	for (; i < numplanes; i++)
+	{
+		const mplane_t *p = planes + i;
+		float x = (p->normal[0] < 0) ? mins[0] : maxs[0];
+		float y = (p->normal[1] < 0) ? mins[1] : maxs[1];
+		float z = (p->normal[2] < 0) ? mins[2] : maxs[2];
+		if (p->normal[0] * x + p->normal[1] * y + p->normal[2] * z < p->dist)
+			return true;
+	}
+	return false;
+}
+#endif
+
 int R_CullBox(const vec3_t mins, const vec3_t maxs)
 {
+#ifdef R_CULL_USE_NEON
+	return R_CullBoxPlanes_NEON(mins, maxs, r_refdef.view.numfrustumplanes, r_refdef.view.frustum);
+#else
 	int i;
 	mplane_t *p;
 	for (i = 0;i < r_refdef.view.numfrustumplanes;i++)
@@ -3582,10 +3631,14 @@ int R_CullBox(const vec3_t mins, const vec3_t maxs)
 		}
 	}
 	return false;
+#endif
 }
 
 int R_CullBoxCustomPlanes(const vec3_t mins, const vec3_t maxs, int numplanes, const mplane_t *planes)
 {
+#ifdef R_CULL_USE_NEON
+	return R_CullBoxPlanes_NEON(mins, maxs, numplanes, planes);
+#else
 	int i;
 	const mplane_t *p;
 	for (i = 0;i < numplanes;i++)
@@ -3629,6 +3682,7 @@ int R_CullBoxCustomPlanes(const vec3_t mins, const vec3_t maxs, int numplanes, c
 		}
 	}
 	return false;
+#endif
 }
 
 //==================================================================================

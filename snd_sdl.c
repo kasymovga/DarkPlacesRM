@@ -17,6 +17,10 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 #include <math.h>
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 #ifdef DP_SDL3
 #include <SDL3/SDL.h>
 #else
@@ -52,6 +56,14 @@ static void Buffer_Callback (void *userdata, Uint8 *stream, int len)
 {
 	unsigned int factor, RequestedFrames, MaxFrames, FrameCount;
 	unsigned int StartOffset, EndOffset;
+#ifdef __APPLE__
+	static qboolean audio_qos_set = false;
+	if (!audio_qos_set)
+	{
+		pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+		audio_qos_set = true;
+	}
+#endif
 
 	factor = snd_renderbuffer->format.channels * snd_renderbuffer->format.width;
 	if ((unsigned int)len % factor != 0)
